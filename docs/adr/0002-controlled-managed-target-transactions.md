@@ -4,6 +4,7 @@
 - Date: 2026-07-30
 - Decision owners: codex-environment maintainers
 - Supersedes: the v0.1 mutation hold in ADR-0001
+- Amended by: ADR-0006 for user-owned `raw-copy` materialization
 
 ## Context
 

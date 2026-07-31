@@ -2,13 +2,14 @@
 
 面向 macOS 的开源 Codex 环境契约与安全协调工具。它把公开工具、用户选择、本机状态和敏感信息分层管理，使环境可以先观察、再计划、经明确批准后只修改已认领的目标。
 
-当前版本为 v1.1 Safe Ownership Boundary：
+当前版本为 v1.2 User-owned Desired Source：
 
 - `inventory`、`init`、`import`、`plan`、`update --check` 和 `migrate --check` 只读；
 - `apply` 只写 profile 显式选择且 ownership 为 `managed` 的目标；
 - 既有文件必须逐项 `--adopt`，再批准精确 plan digest；
 - 每次写入都有独占锁、stale-plan 校验、备份、原子替换、Doctor 和回滚状态；
 - `merged`、`imported`、`ignored`、凭据、运行态和机器专属配置不会被覆盖；
+- `default-agent` 可从固定 XDG 用户源逐字节物化，私人内容不进入公开仓库；
 - tag 发布会生成确定性源码归档和 `SHA256SUMS`。
 
 ChatGPT Pro、需求顾问、Deep Research、浏览器登录态或任何在线 AI 服务都不是运行依赖。无法使用这些服务的用户仍可使用全部本地核心能力；在线顾问只属于可选的外部复核层，Deep Research 只属于可选的外部证据层。
@@ -17,7 +18,7 @@ ChatGPT Pro、需求顾问、Deep Research、浏览器登录态或任何在线 A
 
 ```text
 Public Tool
-  + User-owned Desired Profile
+  + User-owned Desired Inputs (Profile + Source)
   + Local Observed State
   + External Secrets
 ```
@@ -76,25 +77,68 @@ AGENTS、`.codegraph/` 索引和 Stop Hook opt-in marker。它不会安装工具
 
 ## 受控写入
 
-v1.1 不提供可写的内置 portable-policy 目标。默认 profile 不选择任何目标；
-`global-agents` 因缺少语义合并器保持 `merged`，`default-agent` 因公开模板不能
-无损保留用户的模型固定、未知 TOML 键和自定义 instructions，保持
-`imported + observe-only`。
+v1.2 仍然默认零写入。`global-agents` 因缺少语义合并器保持 `merged`；
+`default-agent` 使用用户自有完整 desired file，公开仓库不保存个人模型、未知
+TOML 键或 instructions。
 
-即使 profile 选择 `default-agent`，plan 也只记录观测证据：
+固定逻辑源为：
 
 ```text
-action=import
-write_allowed=false
+xdg-config:codex-environment/sources/default-agent.toml
 ```
 
-`--adopt default-agent` 和对应 apply 都会 fail closed。受控事务引擎仍保留并由
-隔离测试契约覆盖，但只有未来通过 ADR 引入无损 desired-source 或 overlay
-机制后，才会重新开放内置 managed 目标。
+实际解析到：
+
+```text
+${XDG_CONFIG_HOME:-$HOME/.config}/codex-environment/sources/default-agent.toml
+```
+
+用户需要自行创建并保护该目录和文件，再使用仓库外的个人 profile 显式选择
+`default-agent`。若目标已经存在，还必须在生成 apply plan 时逐项传入
+`--adopt default-agent`。最终写入仍要求批准精确的 plan digest。
+
+raw-copy 不解析或重写 TOML；源文件的完整字节就是 desired truth。Plan 只记录
+逻辑引用、SHA-256、字节数和权限，不记录源内容或本机绝对路径。缺失、不可读、
+非普通、符号链接、可被其他账号读取、group/world writable 或位于相对 XDG
+root 的源会被阻断；源文件权限只接受 `0400/0600`。
+Apply 拿锁并重建计划后先生成权限受限的源快照，快照摘要一致才进入备份和原子
+安装。
+
+最小启用流程如下。先把自己审查过的完整配置保存为上述
+`default-agent.toml`，将文件权限设为 `0600`，并保证 source root 不允许
+group/world 写入。个人
+profile 例如：
+
+```json
+{
+  "schema_version": 1,
+  "name": "my-default-agent",
+  "codex_policy_enabled": true,
+  "portable_policy_targets": ["default-agent"],
+  "homebrew_bundle_enabled": true,
+  "skills_mode": "audit",
+  "observed_state": {
+    "kind": "xdg",
+    "relative_path": "codex-environment",
+    "reference": "xdg:codex-environment"
+  }
+}
+```
+
+随后生成并审查计划：
+
+```sh
+./scripts/plan --json --for-apply \
+  --profile "${XDG_CONFIG_HOME:-$HOME/.config}/codex-environment/profile.json" \
+  >"${TMPDIR:-/tmp}/codex-environment-plan.json"
+```
+
+若目标已经存在，在生成计划时追加 `--adopt default-agent`。确认源文件、现有
+目标差异、source 摘要和风险说明后，再把计划中的 `plan_digest` 原样传给
+`apply --approve`；工具不会把“生成计划”视为写入授权。
 
 v1.0 已成功写入的 `default-agent` run 仍可在目标未漂移、plan digest 与备份
-manifest 均有效时使用 v1.1 rollback 撤销。该兼容路径只恢复历史写入，不会让
-imported 目标获得新的写权限。
+manifest 均有效时使用 v1.2 rollback 撤销。
 
 不要把 `plan.json` 或个人 profile 默认提交到公开仓库。兼容旧入口的
 `scripts/bootstrap --dry-run` 永远只读。
@@ -123,8 +167,9 @@ xdg:codex-environment
 - `manifests/`：声明产品边界、ownership、兼容范围、Skill 来源和研究边界。
 - `profiles/`：提供 fail-closed 默认 profile；个人 profile 应留在私有位置。
 - `schemas/`：定义公共 JSON 契约。
-- `migrations/`：登记 state schema 迁移；v1.1 当前 schema 仍为 1，无需伪造迁移。
+- `migrations/`：登记 state schema 迁移；v1.2 当前 schema 仍为 1，无需伪造迁移。
 - `chezmoi/`：渲染被显式选择的 portable policy，不直接接管整个目录。
+- XDG 用户源：保存用户自有完整 desired file，不属于仓库或发布产物。
 - `templates/`：提供不含个人数据的可复制请求模板。
 - `scripts/`：提供发现、计划、受控协调、兼容检查与发布门禁。
 - `docs/adr/`：记录关键架构与兼容决策。
@@ -143,8 +188,8 @@ xdg:codex-environment
 
 `~/.codex/config.toml` 当前 ownership 为 `ignored`。`~/.codex/AGENTS.md` 为
 `merged`，在语义合并驱动完成前保持 `Blocked`。
-`~/.codex/agents/default.toml` 为 `imported + observe-only`；v1.1 没有可写的
-内置目标。
+`~/.codex/agents/default.toml` 为默认关闭的 `managed + raw-copy`；只有安全用户源、
+个人 profile、必要的 adopt 和精确 plan digest 同时满足时才可写。
 
 ## 文档
 

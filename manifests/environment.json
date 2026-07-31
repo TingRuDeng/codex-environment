@@ -1,7 +1,7 @@
 {
   "$schema": "../schemas/environment-contract.schema.json",
   "schema_version": 1,
-  "contract_version": "1.1.0",
+  "contract_version": "1.2.0",
   "platform": {
     "os": "darwin",
     "architectures": [
@@ -26,7 +26,7 @@
     "tracked_in_git": false
   },
   "managers": {
-    "portable_policy": "chezmoi",
+    "portable_policy": "controlled-materializers",
     "dependency_set": "homebrew-bundle",
     "skill_provenance": "manifest",
     "policy_engine": "builtin"
@@ -78,11 +78,11 @@
       {
         "id": "default-agent",
         "path": "~/.codex/agents/default.toml",
-        "source": "dot_codex/agents/default.toml.tmpl",
-        "ownership": "imported",
+        "source": "xdg-config:codex-environment/sources/default-agent.toml",
+        "ownership": "managed",
         "activation": "opt-in",
-        "materializer": "chezmoi",
-        "management_strategy": "observe-only"
+        "materializer": "raw-copy",
+        "management_strategy": "replace-after-adoption"
       }
     ]
   },
@@ -107,6 +107,7 @@
     "plugin-cache",
     "browser-state",
     "backups",
+    "user-desired-sources",
     "observed-inventory"
   ]
 }

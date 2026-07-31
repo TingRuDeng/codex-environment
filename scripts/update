@@ -47,6 +47,7 @@ validate_release_tree() {
     manifests/research.json \
     migrations/registry.json \
     schemas/environment-contract.schema.json \
+    schemas/plan.schema.json \
     schemas/compatibility.schema.json \
     schemas/research-contract.schema.json \
     schemas/migration-registry.schema.json \
@@ -84,6 +85,48 @@ validate_release_tree() {
       .update_policy.candidate_must_be_explicit == true and
       .update_policy.unknown_state_schema == "deny"
     ' "$release_root/manifests/compatibility.json" >/dev/null ||
+    return 1
+  jq -e \
+    --arg version "$release_version" '
+      .schema_version == 1 and
+      .contract_version == $version and
+      .platform.os == "darwin" and
+      .state.reference == "xdg:codex-environment" and
+      .state.tracked_in_git == false and
+      .managers.portable_policy == "controlled-materializers" and
+      .portable_policy.enabled_by_default == false and
+      (.portable_policy.targets | type == "array" and length > 0) and
+      (([.portable_policy.targets[].id] | unique | length) ==
+        (.portable_policy.targets | length)) and
+      all(.portable_policy.targets[];
+        .activation == "opt-in" and
+        (.ownership == "managed" or .ownership == "merged" or
+          .ownership == "imported" or .ownership == "ignored") and
+        (
+          (
+            .materializer == "chezmoi" and
+            (.source | type == "string" and
+              test("^[A-Za-z0-9._/-]+$") and
+              (contains("..") | not))
+          ) or
+          (
+            .materializer == "raw-copy" and
+            (.source | type == "string" and
+              test("^xdg-config:codex-environment/sources/[A-Za-z0-9][A-Za-z0-9._-]*$")) and
+            .ownership == "managed" and
+            .management_strategy == "replace-after-adoption"
+          )
+        )
+      ) and
+      any(.portable_policy.targets[];
+        .id == "default-agent" and
+        .path == "~/.codex/agents/default.toml" and
+        .source == "xdg-config:codex-environment/sources/default-agent.toml" and
+        .ownership == "managed" and
+        .materializer == "raw-copy" and
+        .management_strategy == "replace-after-adoption"
+      )
+    ' "$release_root/manifests/environment.json" >/dev/null ||
     return 1
   jq -e \
     --arg version "$release_version" '
@@ -353,6 +396,7 @@ for release_side in current candidate; do
     manifests/research.json \
     migrations/registry.json \
     schemas/environment-contract.schema.json \
+    schemas/plan.schema.json \
     schemas/compatibility.schema.json \
     schemas/research-contract.schema.json \
     schemas/migration-registry.schema.json \

@@ -20,7 +20,7 @@ tag without v
 
 ```sh
 ./scripts/release-check \
-  --tag v1.1.0 \
+  --tag v1.2.0 \
   --output dist
 ```
 
@@ -36,7 +36,7 @@ tag without v
 输出：
 
 ```text
-dist/codex-environment-1.1.0.tar.gz
+dist/codex-environment-1.2.0.tar.gz
 dist/SHA256SUMS
 ```
 
@@ -66,7 +66,9 @@ shasum -a 256 -c SHA256SUMS
 
 ## 当前供应链范围
 
-v1.1 是 shell、JSON、Markdown 和 chezmoi source 的源码发行物，没有编译二进制。因此当前版本要求 checksums，但不声称提供：
+v1.2 是 shell、JSON、Markdown 和公开 chezmoi source 的源码发行物，没有编译
+二进制，也不包含用户 XDG desired source。因此当前版本要求 checksums，但不
+声称提供：
 
 - 二进制 SBOM；
 - artifact attestation；

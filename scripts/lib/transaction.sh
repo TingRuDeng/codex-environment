@@ -4,15 +4,6 @@ codex_env_valid_digest() {
   printf '%s\n' "$1" | grep -E '^sha256:[0-9a-f]{64}$' >/dev/null 2>&1
 }
 
-codex_env_file_mode() {
-  codex_env_mode_file=$1
-  if stat -f '%Lp' "$codex_env_mode_file" >/dev/null 2>&1; then
-    stat -f '%Lp' "$codex_env_mode_file"
-    return
-  fi
-  stat -c '%a' "$codex_env_mode_file" 2>/dev/null
-}
-
 codex_env_target_relative() {
   codex_env_logical_path=$1
   case "$codex_env_logical_path" in

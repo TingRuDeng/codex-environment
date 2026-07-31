@@ -45,6 +45,7 @@ for required_file in \
   docs/adr/0003-stable-compatibility-and-release-contract.md \
   docs/adr/0004-optional-external-research-evidence.md \
   docs/adr/0005-observe-user-owned-default-agent.md \
+  docs/adr/0006-user-owned-raw-copy-source.md \
   manifests/environment.json \
   manifests/compatibility.json \
   manifests/research.json \
@@ -311,22 +312,37 @@ if codex_env_use_jq; then
        .ownership == "imported" or
        .ownership == "ignored") and
       .activation == "opt-in" and
-      .materializer == "chezmoi" and
+      (
+        (
+          .materializer == "chezmoi" and
+          (.source | test("^[A-Za-z0-9._/-]+$") and
+            (contains("..") | not))
+        ) or
+        (
+          .materializer == "raw-copy" and
+          (.source | test("^xdg-config:codex-environment/sources/[A-Za-z0-9][A-Za-z0-9._-]*$")) and
+          .ownership == "managed" and
+          .management_strategy == "replace-after-adoption"
+        )
+      ) and
       (.management_strategy == "replace-after-adoption" or
        .management_strategy == "merge-required" or
        .management_strategy == "observe-only")
     ) and
-    all(.portable_policy.targets[]; .ownership != "managed") and
     any(.portable_policy.targets[];
       .id == "default-agent" and
-      .ownership == "imported" and
-      .management_strategy == "observe-only"
+      .path == "~/.codex/agents/default.toml" and
+      .source == "xdg-config:codex-environment/sources/default-agent.toml" and
+      .ownership == "managed" and
+      .activation == "opt-in" and
+      .materializer == "raw-copy" and
+      .management_strategy == "replace-after-adoption"
     ) and
     .state.kind == "xdg" and
     .state.relative_path == "codex-environment" and
     .state.reference == "xdg:codex-environment" and
     .state.tracked_in_git == false and
-    .managers.portable_policy == "chezmoi" and
+    .managers.portable_policy == "controlled-materializers" and
     .managers.dependency_set == "homebrew-bundle" and
     .managers.skill_provenance == "manifest" and
     .managers.policy_engine == "builtin" and
@@ -390,6 +406,7 @@ if codex_env_use_jq; then
     .state_schema.maximum >= .state_schema.current and
     .platform.os == "darwin" and
     (.platform.architectures | length > 0) and
+    .dependencies.chezmoi == "required-for-selected-chezmoi-targets" and
     .dependencies.chatgpt_pro == "optional-external-advisor" and
     .dependencies.chatgpt_deep_research == "optional-external-research" and
     .update_policy.implicit_network == false and

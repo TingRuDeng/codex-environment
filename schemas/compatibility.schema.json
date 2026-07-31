@@ -89,7 +89,7 @@
           "const": "required-for-plans-and-mutations"
         },
         "chezmoi": {
-          "const": "required-for-selected-managed-targets"
+          "const": "required-for-selected-chezmoi-targets"
         },
         "homebrew": {
           "const": "optional-dependency-audit"

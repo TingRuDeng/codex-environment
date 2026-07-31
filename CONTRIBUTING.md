@@ -5,6 +5,8 @@
 ## 开始之前
 
 - 不要提交凭据、个人配置、机器清单、日志或运行态。
+- 不要把 XDG 用户 desired source、其副本或含个人 instructions 的 fixture 提交
+  到仓库；测试只使用明确的合成内容。
 - 不要让工具静默接管既有文件。
 - 新的写操作必须先定义 plan、ownership、backup、rollback 和验证行为。
 - 重大架构、公共契约或迁移决策应在 `docs/adr/` 中记录。

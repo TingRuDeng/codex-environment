@@ -107,7 +107,7 @@
       ],
       "properties": {
         "portable_policy": {
-          "const": "chezmoi"
+          "const": "controlled-materializers"
         },
         "dependency_set": {
           "const": "homebrew-bundle"
@@ -247,7 +247,7 @@
               },
               "source": {
                 "type": "string",
-                "pattern": "^[A-Za-z0-9._/-]+$"
+                "pattern": "^([A-Za-z0-9._/-]+|xdg-config:codex-environment/sources/[A-Za-z0-9][A-Za-z0-9._-]*)$"
               },
               "ownership": {
                 "enum": [
@@ -261,7 +261,10 @@
                 "const": "opt-in"
               },
               "materializer": {
-                "const": "chezmoi"
+                "enum": [
+                  "chezmoi",
+                  "raw-copy"
+                ]
               },
               "management_strategy": {
                 "enum": [
@@ -270,7 +273,53 @@
                   "observe-only"
                 ]
               }
-            }
+            },
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "materializer": {
+                      "const": "chezmoi"
+                    }
+                  },
+                  "required": [
+                    "materializer"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "source": {
+                      "pattern": "^[A-Za-z0-9._/-]+$"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "materializer": {
+                      "const": "raw-copy"
+                    }
+                  },
+                  "required": [
+                    "materializer"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "source": {
+                      "pattern": "^xdg-config:codex-environment/sources/[A-Za-z0-9][A-Za-z0-9._-]*$"
+                    },
+                    "ownership": {
+                      "const": "managed"
+                    },
+                    "management_strategy": {
+                      "const": "replace-after-adoption"
+                    }
+                  }
+                }
+              }
+            ]
           }
         }
       }

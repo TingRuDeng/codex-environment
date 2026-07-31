@@ -1,7 +1,7 @@
 {
   "$schema": "../../schemas/profile.schema.json",
   "schema_version": 1,
-  "name": "enabled-imported-target",
+  "name": "enabled-default-agent",
   "codex_policy_enabled": true,
   "portable_policy_targets": [
     "default-agent"

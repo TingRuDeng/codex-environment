@@ -3,6 +3,35 @@
 All notable changes follow semantic versioning. The project starts its stable
 public contract at 1.0.0.
 
+## 1.2.0 - 2026-07-31
+
+### Added
+
+- Added a fixed logical XDG source for the complete user-owned
+  `default-agent.toml`, without storing its content or absolute path in Git,
+  plans, state, or release assets.
+- Added `raw-copy` materialization with source path, permission, digest, size,
+  snapshot, stale-plan, backup, atomic-install, and rollback checks.
+- Added regression coverage for unknown TOML keys, multiline instructions,
+  source drift, symbolic links, unsafe permissions, traversal, and v1.1
+  selected-profile compatibility.
+
+### Changed
+
+- Re-enabled `default-agent` as default-off `managed + raw-copy`; existing
+  targets still require explicit adoption and exact plan-digest approval.
+- Made chezmoi a conditional dependency used only by selected chezmoi targets.
+- Kept profile, plan document, and local state schema versions at 1; no state
+  migration is required.
+
+### Security
+
+- Apply now installs raw-copy content only from a permission-restricted
+  temporary snapshot whose digest matches the approved desired bytes.
+- Missing, unreadable, non-regular, symbolic-link, group/world-accessible-file,
+  group/world-writable-path, or path-escaping user sources fail closed without
+  target writes.
+
 ## 1.1.0 - 2026-07-31
 
 ### Changed

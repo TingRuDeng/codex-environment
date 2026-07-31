@@ -2,7 +2,7 @@
 
 ## 平台
 
-| 能力 | v1.1 支持状态 |
+| 能力 | v1.2 支持状态 |
 |---|---|
 | macOS arm64 | 支持 |
 | macOS x86_64 | 支持 |
@@ -15,19 +15,19 @@
 |---|---|---|
 | `doctor` | 否 | `jq` 可选；缺失时使用有限的 `plutil` fallback |
 | `inventory` | 否 | 系统命令；可选工具和工作区 marker 仅检测，不安装或启用 |
-| `init` / `import` / `plan` | 否 | `jq`；apply-mode 渲染还需要 `chezmoi` |
+| `init` / `import` / `plan` | 否 | `jq`；只有选择 chezmoi managed 目标时才需要 `chezmoi` |
 | `audit` | 否 | `jq` |
 | `update --check` | 否 | `jq`；候选必须是显式本地目录 |
 | `migrate --check` | 否 | `jq` |
-| `apply` | 是，仅 selected `managed` target 与 XDG state | `jq`、`chezmoi` |
+| `apply` | 是，仅 selected `managed` target 与 XDG state | `jq`；chezmoi 依赖按所选 materializer 决定 |
 | `rollback` | 是，仅对应 run 的 managed target、符合历史降级例外的 imported target 与 XDG state | `jq` |
 | `bootstrap --dry-run` | 否 | jq 缺失时仅提供部分诊断 |
 
 Homebrew 只用于声明和检查工具集合；核心命令不会自动安装、升级或删除 Homebrew 软件。
 
-v1.1 没有可写的内置 portable-policy 目标。`apply`/`rollback` 事务能力仍属于
-稳定契约，但 `default-agent` 当前只允许 import/observe；v1.0 历史 run 仅可在
-摘要、路径和未漂移检查全部通过时由 v1.1 rollback 撤销。
+v1.2 的 `default-agent` 是默认关闭的 `managed + raw-copy` 目标。安全固定 XDG
+用户源、个人 profile、既有文件 adopt 和精确 plan digest 必须同时满足；v1.0
+历史 run 仍可在摘要、路径和未漂移检查全部通过时撤销。
 
 ## Codex 与在线服务
 
@@ -48,6 +48,7 @@ v1.x 内保持兼容的公共面：
 - ownership：`managed`、`merged`、`imported`、`ignored`；
 - condition：`Ready`、`Drifted`、`Conflict`、`Missing`、`Blocked`；
 - plan、profile、environment、inventory、Skill provenance、run state 和 backup manifest schema v1；
+- plan 中可选的逻辑 source evidence；不含源内容和绝对路径；
 - optional research contract schema v1 及其 `advisory-only` 权限边界；
 - XDG state 逻辑引用 `xdg:codex-environment`；
 - 精确 plan digest 批准与 stale-plan deny；
