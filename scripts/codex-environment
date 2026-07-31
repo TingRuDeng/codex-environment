@@ -1,0 +1,80 @@
+#!/bin/sh
+set -eu
+
+CODEX_ENV_SCRIPT_DIR=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd)
+
+usage() {
+  cat <<'EOF'
+Usage: scripts/codex-environment COMMAND [OPTIONS]
+
+Read-only commands:
+  init       inspect initialization readiness without writing
+  import     discover existing targets without adopting them
+  inventory  print observed metadata
+  plan       create a digest-bound, read-only change plan
+  update     compare an explicit local candidate without changing Git or state
+  migrate    inspect local state-schema compatibility without writing
+  doctor     validate the environment contract
+  audit      validate the contract and Skill provenance
+
+Controlled mutation commands:
+  apply      execute an approved apply plan with lock, backup, and verification
+  rollback   restore a successful run when managed targets have not drifted
+
+Other commands:
+  version    print the tool version
+  help       show this help
+
+v0.2 only writes explicitly selected managed targets. Merged, imported,
+ignored, machine-specific, credential, and runtime-owned paths remain read-only.
+EOF
+}
+
+COMMAND=${1:-help}
+[ "$#" -eq 0 ] || shift
+
+case "$COMMAND" in
+  init)
+    exec "$CODEX_ENV_SCRIPT_DIR/plan" --intent init "$@"
+    ;;
+  import)
+    exec "$CODEX_ENV_SCRIPT_DIR/plan" --intent import "$@"
+    ;;
+  inventory)
+    exec "$CODEX_ENV_SCRIPT_DIR/inventory" "$@"
+    ;;
+  plan)
+    exec "$CODEX_ENV_SCRIPT_DIR/plan" --intent plan "$@"
+    ;;
+  update)
+    exec "$CODEX_ENV_SCRIPT_DIR/update" "$@"
+    ;;
+  migrate)
+    exec "$CODEX_ENV_SCRIPT_DIR/migrate-state" "$@"
+    ;;
+  apply)
+    exec "$CODEX_ENV_SCRIPT_DIR/apply" "$@"
+    ;;
+  rollback)
+    exec "$CODEX_ENV_SCRIPT_DIR/rollback" "$@"
+    ;;
+  doctor)
+    exec "$CODEX_ENV_SCRIPT_DIR/doctor" "$@"
+    ;;
+  audit)
+    "$CODEX_ENV_SCRIPT_DIR/doctor"
+    exec "$CODEX_ENV_SCRIPT_DIR/skill-audit" "$@"
+    ;;
+  version)
+    ROOT=$(CDPATH= cd -P -- "$CODEX_ENV_SCRIPT_DIR/.." && pwd)
+    sed -n '1p' "$ROOT/VERSION"
+    ;;
+  help | --help | -h)
+    usage
+    ;;
+  *)
+    printf 'ERROR: unknown command: %s\n' "$COMMAND" >&2
+    usage >&2
+    exit 64
+    ;;
+esac

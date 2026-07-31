@@ -1,0 +1,4 @@
+{{- if not .codexEnvironment.enableCodexPolicy }}
+.codex/AGENTS.md
+.codex/agents/default.toml
+{{- end }}

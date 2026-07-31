@@ -1,0 +1,712 @@
+#!/bin/sh
+set -eu
+
+CODEX_ENV_SCRIPT_DIR=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd)
+export CODEX_ENV_SCRIPT_DIR
+. "$CODEX_ENV_SCRIPT_DIR/lib/common.sh"
+
+ROOT=$(codex_env_repo_root)
+PASS_COUNT=0
+WARN_COUNT=0
+FAIL_COUNT=0
+
+pass() {
+  PASS_COUNT=$((PASS_COUNT + 1))
+  printf 'PASS %s\n' "$*"
+}
+
+warn() {
+  WARN_COUNT=$((WARN_COUNT + 1))
+  printf 'WARN %s\n' "$*"
+}
+
+fail() {
+  FAIL_COUNT=$((FAIL_COUNT + 1))
+  printf 'FAIL %s\n' "$*"
+}
+
+for required_file in \
+  VERSION \
+  LICENSE \
+  SECURITY.md \
+  CONTRIBUTING.md \
+  CODE_OF_CONDUCT.md \
+  CHANGELOG.md \
+  Brewfile \
+  .github/workflows/ci.yml \
+  .github/workflows/release.yml \
+  docs/architecture.md \
+  docs/support-matrix.md \
+  docs/migrations.md \
+  docs/releases.md \
+  docs/research.md \
+  docs/adr/0001-environment-contract-and-safe-reconciliation.md \
+  docs/adr/0002-controlled-managed-target-transactions.md \
+  docs/adr/0003-stable-compatibility-and-release-contract.md \
+  docs/adr/0004-optional-external-research-evidence.md \
+  manifests/environment.json \
+  manifests/compatibility.json \
+  manifests/research.json \
+  manifests/skills.json \
+  migrations/registry.json \
+  profiles/default.json \
+  schemas/environment-contract.schema.json \
+  schemas/skill-manifest.schema.json \
+  schemas/profile.schema.json \
+  schemas/plan.schema.json \
+  schemas/inventory.schema.json \
+  schemas/backup-manifest.schema.json \
+  schemas/run-state.schema.json \
+  schemas/last-success.schema.json \
+  schemas/compatibility.schema.json \
+  schemas/migration-registry.schema.json \
+  schemas/update-report.schema.json \
+  schemas/migration-report.schema.json \
+  schemas/state-metadata.schema.json \
+  schemas/research-contract.schema.json \
+  chezmoi/.chezmoidata.json \
+  chezmoi/.chezmoiignore \
+  templates/deep-research-request.md \
+  scripts/codex-environment \
+  scripts/plan \
+  scripts/apply \
+  scripts/rollback \
+  scripts/update \
+  scripts/migrate-state \
+  scripts/release-check \
+  scripts/lib/transaction.sh; do
+  if [ -f "$ROOT/$required_file" ]; then
+    pass "required file: $required_file"
+  else
+    fail "missing required file: $required_file"
+  fi
+done
+
+for json_file in \
+  "$ROOT/manifests/environment.json" \
+  "$ROOT/manifests/compatibility.json" \
+  "$ROOT/manifests/research.json" \
+  "$ROOT/manifests/skills.json" \
+  "$ROOT/migrations/registry.json" \
+  "$ROOT/profiles/default.json" \
+  "$ROOT/schemas/environment-contract.schema.json" \
+  "$ROOT/schemas/skill-manifest.schema.json" \
+  "$ROOT/schemas/profile.schema.json" \
+  "$ROOT/schemas/plan.schema.json" \
+  "$ROOT/schemas/inventory.schema.json" \
+  "$ROOT/schemas/backup-manifest.schema.json" \
+  "$ROOT/schemas/run-state.schema.json" \
+  "$ROOT/schemas/last-success.schema.json" \
+  "$ROOT/schemas/compatibility.schema.json" \
+  "$ROOT/schemas/migration-registry.schema.json" \
+  "$ROOT/schemas/update-report.schema.json" \
+  "$ROOT/schemas/migration-report.schema.json" \
+  "$ROOT/schemas/state-metadata.schema.json" \
+  "$ROOT/schemas/research-contract.schema.json" \
+  "$ROOT/chezmoi/.chezmoidata.json"; do
+  if codex_env_json_lint "$json_file"; then
+    pass "valid JSON: ${json_file#"$ROOT/"}"
+  else
+    fail "invalid JSON: ${json_file#"$ROOT/"}"
+  fi
+done
+
+if codex_env_use_jq; then
+  if jq -e '
+    .schema_version == 1 and
+    (keys | sort) == [
+      "$schema",
+      "contract_version",
+      "evidence",
+      "output",
+      "privacy",
+      "request",
+      "research_method",
+      "role",
+      "routing",
+      "runtime",
+      "schema_version"
+    ] and
+    (.research_method | keys | sort) == [
+      "availability",
+      "category",
+      "reference_implementation"
+    ] and
+    (.request | keys | sort) == [
+      "privacy_review_required",
+      "required_fields",
+      "template"
+    ] and
+    (.runtime | keys | sort) == [
+      "api_integration",
+      "automatic_browser_control",
+      "conversation_state_managed",
+      "core_required",
+      "credentials_managed",
+      "implicit_network",
+      "invocation",
+      "may_authorize_mutation"
+    ] and
+    (.routing | keys | sort) == [
+      "advisor_handoff",
+      "deep_research_requires_all",
+      "never_for",
+      "use_search_for"
+    ] and
+    (.privacy | keys | sort) == [
+      "allowed_inputs",
+      "committable_outputs",
+      "forbidden_inputs",
+      "persist_conversation_identifiers",
+      "persist_raw_transcript",
+      "persist_uploaded_materials",
+      "sanitization_required"
+    ] and
+    (.evidence | keys | sort) == [
+      "citation_required",
+      "claim_source_traceability_required",
+      "contradictions_required",
+      "freshness_context_required",
+      "missing_evidence_required",
+      "source_links_required",
+      "source_priority"
+    ] and
+    (.output | keys | sort) == [
+      "may_authorize_git_or_release",
+      "may_modify_local_state",
+      "required_sections",
+      "requires_codex_verification",
+      "statuses",
+      "trust_level"
+    ] and
+    (.contract_version | type == "string" and
+      test("^[0-9]+\\.[0-9]+\\.[0-9]+$")) and
+    .role == "optional-external-evidence" and
+    .research_method.category == "external-evidence-research" and
+    .research_method.reference_implementation == "chatgpt-deep-research" and
+    .research_method.availability == "optional-service-dependent" and
+    .request.template == "templates/deep-research-request.md" and
+    .request.required_fields == [
+      "objective",
+      "decision-context",
+      "timeframe-or-as-of",
+      "source-policy",
+      "known-facts",
+      "assumptions",
+      "open-questions",
+      "exclusions",
+      "privacy-review"
+    ] and
+    .request.privacy_review_required == true and
+    .runtime.core_required == false and
+    .runtime.invocation == "explicit" and
+    .runtime.implicit_network == false and
+    .runtime.automatic_browser_control == false and
+    .runtime.api_integration == false and
+    .runtime.credentials_managed == false and
+    .runtime.conversation_state_managed == false and
+    .runtime.may_authorize_mutation == false and
+    .routing.deep_research_requires_all == [
+      "external-current-or-niche-evidence",
+      "multi-step",
+      "multi-source"
+    ] and
+    .routing.use_search_for == [
+      "quick-fact-lookup",
+      "single-source-current-fact"
+    ] and
+    .routing.never_for == [
+      "local-code-analysis",
+      "local-runtime-diagnosis",
+      "sensitive-context-required"
+    ] and
+    .routing.advisor_handoff == "optional-for-architecture-decisions" and
+    .privacy.sanitization_required == true and
+    .privacy.allowed_inputs == [
+      "sanitized-problem-statement",
+      "public-repository-evidence",
+      "user-approved-nonsensitive-files"
+    ] and
+    .privacy.forbidden_inputs == [
+      "credentials",
+      "tokens",
+      "cookies",
+      "private-keys",
+      "raw-private-source",
+      "raw-logs",
+      "session-data",
+      "personal-absolute-paths"
+    ] and
+    .privacy.persist_raw_transcript == false and
+    .privacy.persist_uploaded_materials == false and
+    .privacy.persist_conversation_identifiers == false and
+    .privacy.committable_outputs == [
+      "sanitized-summary",
+      "citation-list",
+      "adr-reference"
+    ] and
+    .evidence.source_priority == [
+      "official-documentation",
+      "official-source-repository",
+      "official-release-notes",
+      "primary-research",
+      "reputable-secondary-source"
+    ] and
+    .evidence.citation_required == true and
+    .evidence.source_links_required == true and
+    .evidence.claim_source_traceability_required == true and
+    .evidence.freshness_context_required == true and
+    .evidence.contradictions_required == true and
+    .evidence.missing_evidence_required == true and
+    .output.trust_level == "advisory-only" and
+    .output.required_sections == [
+      "summary",
+      "findings",
+      "citations",
+      "uncertainty",
+      "limitations"
+    ] and
+    .output.statuses == ["READY", "NEED_EVIDENCE", "BLOCKED"] and
+    .output.requires_codex_verification == true and
+    .output.may_modify_local_state == false and
+    .output.may_authorize_git_or_release == false
+  ' "$ROOT/manifests/research.json" >/dev/null; then
+    pass "optional research contract invariants"
+  else
+    fail "optional research contract invariants"
+  fi
+
+  if jq -e '
+    .schema_version == 1 and
+    .platform.os == "darwin" and
+    .reproducibility.level == "declaration" and
+    .lifecycle.mode == "controlled-reconciler" and
+    .lifecycle.mutations_enabled == true and
+    (.lifecycle.required_sequence == [
+      "discover",
+      "plan",
+      "approve",
+      "apply",
+      "verify",
+      "record-state"
+    ]) and
+    ((.lifecycle.ownership_modes | sort) ==
+      ["ignored", "imported", "managed", "merged"]) and
+    ((.lifecycle.condition_types | sort) ==
+      ["Blocked", "Conflict", "Drifted", "Missing", "Ready"]) and
+    .lifecycle.mutation_requirements.plan_digest == true and
+    .lifecycle.mutation_requirements.exclusive_lock == true and
+    .lifecycle.mutation_requirements.backup_before_write == true and
+    .lifecycle.mutation_requirements.verify_after_write == true and
+    .lifecycle.mutation_requirements.stale_plan_policy == "deny" and
+    .portable_policy.enabled_by_default == false and
+    (.portable_policy.targets | length > 0) and
+    all(.portable_policy.targets[];
+      (.id | (type == "string" and test("^[a-z0-9][a-z0-9-]*$"))) and
+      (.path | startswith("~/.codex/")) and
+      (.source | (type == "string" and length > 0)) and
+      (.ownership == "managed" or
+       .ownership == "merged" or
+       .ownership == "imported" or
+       .ownership == "ignored") and
+      .activation == "opt-in" and
+      .materializer == "chezmoi" and
+      (.management_strategy == "replace-after-adoption" or
+       .management_strategy == "merge-required" or
+       .management_strategy == "observe-only")
+    ) and
+    .state.kind == "xdg" and
+    .state.relative_path == "codex-environment" and
+    .state.reference == "xdg:codex-environment" and
+    .state.tracked_in_git == false and
+    .managers.portable_policy == "chezmoi" and
+    .managers.dependency_set == "homebrew-bundle" and
+    .managers.skill_provenance == "manifest" and
+    .managers.policy_engine == "builtin" and
+    (.local_only | length > 0) and
+    all(.local_only[];
+      (.path | startswith("~/.codex/")) and
+      .ownership == "ignored" and
+      (.reason | (type == "string" and test("^[^\\t\\r\\n]+$")))
+    ) and
+    (.excluded_from_git | length > 0)
+  ' "$ROOT/manifests/environment.json" >/dev/null; then
+    pass "environment contract invariants"
+  else
+    fail "environment contract invariants"
+  fi
+
+  if jq -e '
+    .schema_version == 1 and
+    (.mode == "audit" or .mode == "enforce") and
+    (.unmanaged_policy == "report" or .unmanaged_policy == "fail") and
+    .ownership_policy == "explicit" and
+    .digest_algorithm == "sha256" and
+    (.entries | type == "array") and
+    all(.entries[];
+      (.id | (type == "string" and test("^[A-Za-z0-9._:-]+$"))) and
+      (.install_target == "codex" or .install_target == "agents") and
+      (.ownership == "managed" or
+       .ownership == "imported" or
+       .ownership == "ignored") and
+      (.desired.source | type == "object") and
+      (.desired.source.type == "git" or
+       .desired.source.type == "package" or
+       .desired.source.type == "builtin" or
+       .desired.source.type == "local") and
+      (.desired.source.locator | (type == "string" and length > 0)) and
+      (.desired.ref | (type == "string" and length > 0)) and
+      (.desired.version | (type == "string" and length > 0)) and
+      (.desired.digest | (type == "string" and test("^sha256:[0-9a-f]{64}$"))) and
+      (.desired.license | (type == "string" and length > 0)) and
+      (.provenance | type == "object") and
+      (.provenance.status == "verified" or
+       .provenance.status == "unknown" or
+       .provenance.status == "conflict")
+    )
+  ' "$ROOT/manifests/skills.json" >/dev/null; then
+    pass "skill manifest invariants"
+  else
+    fail "skill manifest invariants"
+  fi
+
+  if jq -e '
+    .schema_version == 1 and
+    (.tool_version | type == "string" and
+      test("^[0-9]+\\.[0-9]+\\.[0-9]+$")) and
+    .contract_version == .tool_version and
+    (.state_schema.minimum | type == "number") and
+    (.state_schema.current | type == "number") and
+    (.state_schema.maximum | type == "number") and
+    .state_schema.minimum >= 1 and
+    .state_schema.current >= .state_schema.minimum and
+    .state_schema.maximum >= .state_schema.current and
+    .platform.os == "darwin" and
+    (.platform.architectures | length > 0) and
+    .dependencies.chatgpt_pro == "optional-external-advisor" and
+    .dependencies.chatgpt_deep_research == "optional-external-research" and
+    .update_policy.implicit_network == false and
+    .update_policy.implicit_git_mutation == false and
+    .update_policy.candidate_must_be_explicit == true and
+    .update_policy.unknown_state_schema == "deny"
+  ' "$ROOT/manifests/compatibility.json" >/dev/null; then
+    pass "compatibility manifest invariants"
+  else
+    fail "compatibility manifest invariants"
+  fi
+
+  if jq -e \
+    --argjson current "$(
+      jq -r '.state_schema.current' "$ROOT/manifests/compatibility.json"
+    )" '
+      .schema_version == 1 and
+      .current_state_schema == $current and
+      (.migrations | type == "array") and
+      (([.migrations[].id] | unique | length) ==
+        (.migrations | length)) and
+      (([.migrations[] | "\(.from)->\(.to)"] | unique | length) ==
+        (.migrations | length)) and
+      all(.migrations[];
+        (.id | type == "string") and
+        (.from | type == "number") and
+        (.to | type == "number") and
+        .to > .from and
+        (.script | type == "string" and
+          test("^migrations/[A-Za-z0-9._/-]+$") and
+          (contains("..") | not)) and
+        (.digest | type == "string" and
+          test("^sha256:[0-9a-f]{64}$"))
+      )
+    ' "$ROOT/migrations/registry.json" >/dev/null; then
+    pass "migration registry invariants"
+  else
+    fail "migration registry invariants"
+  fi
+else
+  if [ "$(codex_env_json_get "$ROOT/manifests/environment.json" schema_version)" = 1 ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/environment.json" platform.os)" = darwin ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/environment.json" reproducibility.level)" = declaration ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/environment.json" portable_policy.enabled_by_default)" = false ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/environment.json" lifecycle.mode)" = controlled-reconciler ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/environment.json" lifecycle.mutations_enabled)" = true ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/environment.json" state.reference)" = xdg:codex-environment ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/environment.json" state.tracked_in_git)" = false ]; then
+    pass "environment contract invariants (plutil fallback)"
+  else
+    fail "environment contract invariants"
+  fi
+
+  if [ "$(codex_env_json_get "$ROOT/manifests/skills.json" schema_version)" = 1 ] &&
+    { [ "$(codex_env_json_get "$ROOT/manifests/skills.json" mode)" = audit ] ||
+      [ "$(codex_env_json_get "$ROOT/manifests/skills.json" mode)" = enforce ]; } &&
+    { [ "$(codex_env_json_get "$ROOT/manifests/skills.json" unmanaged_policy)" = report ] ||
+      [ "$(codex_env_json_get "$ROOT/manifests/skills.json" unmanaged_policy)" = fail ]; } &&
+    [ "$(codex_env_json_get "$ROOT/manifests/skills.json" ownership_policy)" = explicit ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/skills.json" digest_algorithm)" = sha256 ]; then
+    pass "skill manifest top-level invariants (plutil fallback)"
+    warn "jq is missing; per-entry skill validation is skipped"
+  else
+    fail "skill manifest invariants"
+  fi
+
+  if [ "$(codex_env_json_get "$ROOT/manifests/compatibility.json" schema_version)" = 1 ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/compatibility.json" dependencies.chatgpt_deep_research)" = optional-external-research ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/compatibility.json" update_policy.implicit_network)" = false ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/compatibility.json" update_policy.implicit_git_mutation)" = false ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/compatibility.json" update_policy.unknown_state_schema)" = deny ]; then
+    pass "compatibility manifest top-level invariants (plutil fallback)"
+    warn "jq is missing; migration registry entry validation is skipped"
+  else
+    fail "compatibility manifest invariants"
+  fi
+
+  if [ "$(codex_env_json_get "$ROOT/manifests/research.json" schema_version)" = 1 ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/research.json" role)" = optional-external-evidence ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/research.json" runtime.core_required)" = false ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/research.json" runtime.invocation)" = explicit ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/research.json" runtime.implicit_network)" = false ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/research.json" runtime.automatic_browser_control)" = false ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/research.json" runtime.credentials_managed)" = false ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/research.json" runtime.may_authorize_mutation)" = false ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/research.json" output.trust_level)" = advisory-only ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/research.json" output.may_modify_local_state)" = false ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/research.json" output.may_authorize_git_or_release)" = false ]; then
+    pass "optional research top-level invariants (plutil fallback)"
+    warn "jq is missing; research list validation is skipped"
+  else
+    fail "optional research contract invariants"
+  fi
+fi
+
+if [ "$(codex_env_json_get "$ROOT/profiles/default.json" schema_version)" = 1 ] &&
+  [ "$(codex_env_json_get "$ROOT/profiles/default.json" codex_policy_enabled)" = false ] &&
+  [ "$(codex_env_json_get "$ROOT/profiles/default.json" skills_mode)" = audit ] &&
+  [ "$(codex_env_json_get "$ROOT/profiles/default.json" observed_state.reference)" = xdg:codex-environment ] &&
+  [ "$(codex_env_json_get "$ROOT/chezmoi/.chezmoidata.json" codexEnvironment.enableCodexPolicy)" = false ] &&
+  { ! codex_env_use_jq ||
+    { jq -e '.codexEnvironment | has("defaultAgent") | not' \
+        "$ROOT/chezmoi/.chezmoidata.json" >/dev/null &&
+      jq -e '.portable_policy_targets == []' \
+        "$ROOT/profiles/default.json" >/dev/null; }; }; then
+  pass "default profile is fail-closed"
+else
+  fail "default profile must keep Codex policy disabled"
+fi
+
+VERSION=$(sed -n '1p' "$ROOT/VERSION")
+CONTRACT_VERSION=$(
+  codex_env_json_get "$ROOT/manifests/environment.json" contract_version
+) || CONTRACT_VERSION=
+COMPATIBILITY_VERSION=$(
+  codex_env_json_get "$ROOT/manifests/compatibility.json" tool_version
+) || COMPATIBILITY_VERSION=
+RESEARCH_CONTRACT_VERSION=$(
+  codex_env_json_get "$ROOT/manifests/research.json" contract_version
+) || RESEARCH_CONTRACT_VERSION=
+if [ "$VERSION" = "$CONTRACT_VERSION" ] &&
+  [ "$VERSION" = "$COMPATIBILITY_VERSION" ] &&
+  [ "$VERSION" = "$RESEARCH_CONTRACT_VERSION" ]; then
+  pass "VERSION matches environment, compatibility, and research contracts"
+else
+  fail "VERSION does not match all public contracts"
+fi
+
+for executable_file in \
+  scripts/codex-environment \
+  scripts/plan \
+  scripts/apply \
+  scripts/rollback \
+  scripts/update \
+  scripts/migrate-state \
+  scripts/release-check \
+  scripts/doctor; do
+  if [ -x "$ROOT/$executable_file" ]; then
+    pass "executable command: $executable_file"
+  else
+    fail "command is not executable: $executable_file"
+  fi
+done
+
+for portable_relative in manifests migrations profiles chezmoi templates; do
+  portable_path="$ROOT/$portable_relative"
+  forbidden_names=$(find "$portable_path" -type f \
+    \( -name 'auth.json' -o -name '*.pem' -o -name '*.key' -o -name '*.p12' \
+    -o -name '*.sqlite' -o -name '*.sqlite3' -o -name '*.jsonl' \) -print)
+  if [ -n "$forbidden_names" ]; then
+    fail "forbidden file type under ${portable_path#"$ROOT/"}"
+  fi
+done
+
+repository_forbidden_names=$(find "$ROOT" \
+  -path "$ROOT/.git" -prune -o \
+  -type f \
+  \( -name 'auth.json' -o -name '.env' -o -name '*.pem' -o -name '*.key' \
+  -o -name '*.p12' -o -name '*.sqlite' -o -name '*.sqlite3' \
+  -o -name '*.jsonl' \) -print)
+if [ -n "$repository_forbidden_names" ]; then
+  fail "forbidden sensitive or runtime file detected in repository"
+else
+  pass "no forbidden sensitive or runtime files in repository"
+fi
+
+if grep -R -l -E 'BEGIN ([A-Z0-9]+[[:space:]]+)*PRIVATE KEY' \
+  "$ROOT/manifests" "$ROOT/profiles" "$ROOT/chezmoi" \
+  "$ROOT/templates" >/dev/null 2>&1; then
+  fail "private key material detected in portable paths"
+else
+  pass "no private key material in portable paths"
+fi
+
+if grep -R -n -E '/Users/|/Volumes/' \
+  "$ROOT/migrations" >/dev/null 2>&1; then
+  fail "absolute machine path detected in migration registry"
+else
+  pass "no absolute machine path in migration registry"
+fi
+
+if grep -R -n -E '/Users/|/Volumes/' \
+  "$ROOT/manifests" "$ROOT/profiles" "$ROOT/chezmoi" \
+  "$ROOT/templates" >/dev/null 2>&1; then
+  fail "absolute machine path detected in portable paths"
+else
+  pass "no absolute machine path in portable paths"
+fi
+
+if grep -R -n -E 'gpt-[0-9]|claude-[0-9]' \
+  "$ROOT/manifests" "$ROOT/profiles" "$ROOT/chezmoi" \
+  "$ROOT/templates" >/dev/null 2>&1; then
+  fail "time-varying model identifier detected in portable policy"
+else
+  pass "portable policy does not pin an online model"
+fi
+
+if grep -Fq '.codex/AGENTS.md' "$ROOT/chezmoi/.chezmoiignore" &&
+  grep -Fq '.codex/agents/default.toml' "$ROOT/chezmoi/.chezmoiignore"; then
+  pass "chezmoi targets are opt-in"
+else
+  fail "chezmoi ignore gate is incomplete"
+fi
+
+if grep -Fxq '.codex/stop-validation' "$ROOT/.gitignore"; then
+  pass "local Stop hook opt-in marker is excluded from public source"
+else
+  fail "local Stop hook opt-in marker must remain untracked"
+fi
+
+if grep -E \
+  'uses: actions/checkout@[0-9a-f]{40}' \
+  "$ROOT/.github/workflows/ci.yml" >/dev/null 2>&1 &&
+  grep -E \
+    'uses: actions/checkout@[0-9a-f]{40}' \
+    "$ROOT/.github/workflows/release.yml" >/dev/null 2>&1; then
+  pass "GitHub checkout actions are pinned to commit SHAs"
+else
+  fail "GitHub checkout actions must be pinned to commit SHAs"
+fi
+
+if [ "$(uname -s)" = Darwin ]; then
+  pass "platform is Darwin"
+else
+  warn "platform is not Darwin; contract targets macOS"
+fi
+
+if codex_env_have brew; then
+  if codex_env_brew_bundle_check "$ROOT/Brewfile"; then
+    pass "Homebrew dependency set is satisfied"
+  else
+    warn "Homebrew dependency set is incomplete"
+  fi
+else
+  warn "Homebrew is missing"
+fi
+
+if codex_env_have chezmoi; then
+  if chezmoi --source "$ROOT/chezmoi" ignored >/dev/null 2>&1; then
+    pass "chezmoi source state parses"
+  else
+    fail "chezmoi source state does not parse"
+  fi
+else
+  warn "chezmoi is missing; source-state parse check skipped"
+fi
+
+if codex_env_have codex; then
+  pass "Codex CLI is present"
+else
+  warn "Codex CLI is missing; installation channel is not managed by this MVP"
+fi
+
+STATE_DIR=$(codex_env_state_dir)
+if [ -L "$STATE_DIR" ]; then
+  fail "state directory is a symbolic link"
+elif [ -e "$STATE_DIR" ] && [ ! -d "$STATE_DIR" ]; then
+  fail "state path is not a directory"
+elif [ -d "$STATE_DIR" ]; then
+  pass "state directory is a direct directory"
+  if [ -d "$STATE_DIR/lock" ]; then
+    warn "exclusive state lock is currently held"
+  fi
+  if [ -f "$STATE_DIR/last-success.json" ] &&
+    [ ! -L "$STATE_DIR/last-success.json" ]; then
+    if codex_env_use_jq &&
+      jq -e '
+        .schema_version == 1 and
+        (.run_id | type == "string") and
+        (.plan_digest | type == "string" and
+          test("^sha256:[0-9a-f]{64}$")) and
+        (.backup_manifest | type == "string") and
+        (.completed_at | type == "string")
+      ' "$STATE_DIR/last-success.json" >/dev/null; then
+      pass "last-success state is structurally valid"
+    elif codex_env_use_jq; then
+      fail "last-success state is invalid"
+    else
+      warn "jq is missing; last-success state validation is skipped"
+    fi
+  fi
+  if [ -f "$STATE_DIR/state-metadata.json" ] &&
+    [ ! -L "$STATE_DIR/state-metadata.json" ]; then
+    CURRENT_STATE_SCHEMA=$(
+      codex_env_json_get \
+        "$ROOT/manifests/compatibility.json" state_schema.current
+    ) || CURRENT_STATE_SCHEMA=
+    if codex_env_use_jq &&
+      jq -e --argjson current "$CURRENT_STATE_SCHEMA" '
+        .schema_version == 1 and
+        ((keys - [
+          "$schema",
+          "schema_version",
+          "state_schema_version",
+          "created_by_version",
+          "updated_at"
+        ]) | length == 0) and
+        .state_schema_version == $current and
+        (.created_by_version | type == "string" and
+          test("^[0-9]+\\.[0-9]+\\.[0-9]+$")) and
+        (.updated_at | type == "string" and
+          test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))
+      ' "$STATE_DIR/state-metadata.json" >/dev/null; then
+      pass "state compatibility metadata is valid"
+    elif codex_env_use_jq; then
+      fail "state compatibility metadata is invalid"
+    else
+      warn "jq is missing; state metadata validation is skipped"
+    fi
+  elif [ -L "$STATE_DIR/state-metadata.json" ]; then
+    fail "state metadata is a symbolic link"
+  fi
+  if codex_env_use_jq; then
+    if "$ROOT/scripts/migrate-state" --check --json >/dev/null 2>&1; then
+      pass "local state is compatible with the migration registry"
+    else
+      fail "local state is incompatible with the migration registry"
+    fi
+  fi
+else
+  pass "state directory has not been created"
+fi
+
+printf 'Doctor summary: pass=%s warn=%s fail=%s\n' \
+  "$PASS_COUNT" "$WARN_COUNT" "$FAIL_COUNT"
+
+[ "$FAIL_COUNT" -eq 0 ]

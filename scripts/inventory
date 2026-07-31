@@ -1,0 +1,129 @@
+#!/bin/sh
+set -eu
+
+CODEX_ENV_SCRIPT_DIR=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd)
+export CODEX_ENV_SCRIPT_DIR
+. "$CODEX_ENV_SCRIPT_DIR/lib/common.sh"
+
+OUTPUT_FORMAT=human
+
+case "${1:-}" in
+  "")
+    ;;
+  --json)
+    OUTPUT_FORMAT=json
+    ;;
+  *)
+    codex_env_die "usage: scripts/inventory [--json]"
+    ;;
+esac
+
+command_version() {
+  inventory_command=$1
+  if ! codex_env_have "$inventory_command"; then
+    printf 'missing'
+    return
+  fi
+  case "$inventory_command" in
+    brew)
+      brew --version 2>/dev/null | sed -n '1p'
+      ;;
+    codex)
+      codex_env_codex_version 2>/dev/null | sed -n '1p'
+      ;;
+    git)
+      git --version 2>/dev/null | sed -n '1p'
+      ;;
+    jq)
+      jq --version 2>/dev/null | sed -n '1p'
+      ;;
+    chezmoi)
+      chezmoi --version 2>/dev/null | sed -n '1p'
+      ;;
+    rg)
+      rg --version 2>/dev/null | sed -n '1p'
+      ;;
+  esac
+}
+
+OS_NAME=$(uname -s)
+OS_VERSION=$(sw_vers -productVersion 2>/dev/null || printf 'unknown')
+OS_BUILD=$(sw_vers -buildVersion 2>/dev/null || printf 'unknown')
+ARCH=$(uname -m)
+BREW_VERSION=$(command_version brew)
+CODEX_VERSION=$(command_version codex)
+GIT_VERSION=$(command_version git)
+JQ_VERSION=$(command_version jq)
+CHEZMOI_VERSION=$(command_version chezmoi)
+RG_VERSION=$(command_version rg)
+CODEX_SKILLS=$(codex_env_count_directories "${HOME:?HOME is required}/.codex/skills")
+AGENT_SKILLS=$(codex_env_count_directories "$HOME/.agents/skills")
+CONFIG_PRESENT=false
+AGENTS_PRESENT=false
+[ -f "$HOME/.codex/config.toml" ] && CONFIG_PRESENT=true
+[ -f "$HOME/.codex/AGENTS.md" ] && AGENTS_PRESENT=true
+STATE_REFERENCE=$(codex_env_state_reference)
+
+if [ "$OUTPUT_FORMAT" = json ]; then
+  codex_env_have jq || codex_env_die "jq is required for --json output"
+  jq -n \
+    --arg os "$OS_NAME" \
+    --arg os_version "$OS_VERSION" \
+    --arg os_build "$OS_BUILD" \
+    --arg arch "$ARCH" \
+    --arg brew "$BREW_VERSION" \
+    --arg codex "$CODEX_VERSION" \
+    --arg git "$GIT_VERSION" \
+    --arg jq_version "$JQ_VERSION" \
+    --arg chezmoi "$CHEZMOI_VERSION" \
+    --arg rg "$RG_VERSION" \
+    --argjson codex_skills "$CODEX_SKILLS" \
+    --argjson agent_skills "$AGENT_SKILLS" \
+    --argjson config_present "$CONFIG_PRESENT" \
+    --argjson agents_present "$AGENTS_PRESENT" \
+    --arg state_reference "$STATE_REFERENCE" \
+    '{
+      schema_version: 1,
+      mode: "observed",
+      platform: {
+        os: $os,
+        version: $os_version,
+        build: $os_build,
+        architecture: $arch
+      },
+      tools: {
+        brew: $brew,
+        codex: $codex,
+        git: $git,
+        jq: $jq_version,
+        chezmoi: $chezmoi,
+        ripgrep: $rg
+      },
+      codex: {
+        config_present: $config_present,
+        global_agents_present: $agents_present
+      },
+      skills: {
+        codex_root_count: $codex_skills,
+        agents_root_count: $agent_skills
+      },
+      observed_state: {
+        reference: $state_reference,
+        created: false
+      }
+    }'
+  exit 0
+fi
+
+printf 'Codex environment inventory (metadata only)\n'
+printf 'platform: %s %s (%s) %s\n' "$OS_NAME" "$OS_VERSION" "$OS_BUILD" "$ARCH"
+printf 'brew: %s\n' "$BREW_VERSION"
+printf 'codex: %s\n' "$CODEX_VERSION"
+printf 'git: %s\n' "$GIT_VERSION"
+printf 'jq: %s\n' "$JQ_VERSION"
+printf 'chezmoi: %s\n' "$CHEZMOI_VERSION"
+printf 'ripgrep: %s\n' "$RG_VERSION"
+printf 'codex config present: %s\n' "$CONFIG_PRESENT"
+printf 'global AGENTS present: %s\n' "$AGENTS_PRESENT"
+printf 'skill directories: codex=%s agents=%s\n' "$CODEX_SKILLS" "$AGENT_SKILLS"
+printf 'observed state reference (not created): %s\n' "$STATE_REFERENCE"

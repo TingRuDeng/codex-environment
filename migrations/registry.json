@@ -1,0 +1,6 @@
+{
+  "$schema": "../schemas/migration-registry.schema.json",
+  "schema_version": 1,
+  "current_state_schema": 1,
+  "migrations": []
+}

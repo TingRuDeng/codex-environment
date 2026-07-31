@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  stable-contract:
+    name: Stable Contract
+    runs-on: macos-14
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Ensure jq is available
+        run: command -v jq >/dev/null 2>&1
+
+      - name: Check POSIX shell syntax
+        run: |
+          find scripts -type f -exec sh -n {} +
+          sh -n tests/run.sh tests/fixtures/bin/chezmoi
+
+      - name: Check JSON syntax
+        run: find manifests migrations profiles schemas chezmoi -type f -name '*.json' -exec jq empty {} +
+
+      - name: Run contract and transaction tests
+        run: ./tests/run.sh
+
+      - name: Check committed whitespace
+        run: git diff --check

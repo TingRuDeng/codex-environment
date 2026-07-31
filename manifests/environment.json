@@ -1,0 +1,112 @@
+{
+  "$schema": "../schemas/environment-contract.schema.json",
+  "schema_version": 1,
+  "contract_version": "1.0.0",
+  "platform": {
+    "os": "darwin",
+    "architectures": [
+      "arm64",
+      "x86_64"
+    ]
+  },
+  "reproducibility": {
+    "level": "declaration",
+    "does_not_guarantee": [
+      "operating-system-byte-identity",
+      "homebrew-version-lock",
+      "online-model-behavior",
+      "plugin-service-state",
+      "codex-runtime-state"
+    ]
+  },
+  "state": {
+    "kind": "xdg",
+    "relative_path": "codex-environment",
+    "reference": "xdg:codex-environment",
+    "tracked_in_git": false
+  },
+  "managers": {
+    "portable_policy": "chezmoi",
+    "dependency_set": "homebrew-bundle",
+    "skill_provenance": "manifest",
+    "policy_engine": "builtin"
+  },
+  "lifecycle": {
+    "mode": "controlled-reconciler",
+    "mutations_enabled": true,
+    "required_sequence": [
+      "discover",
+      "plan",
+      "approve",
+      "apply",
+      "verify",
+      "record-state"
+    ],
+    "ownership_modes": [
+      "managed",
+      "merged",
+      "imported",
+      "ignored"
+    ],
+    "condition_types": [
+      "Ready",
+      "Drifted",
+      "Conflict",
+      "Missing",
+      "Blocked"
+    ],
+    "mutation_requirements": {
+      "plan_digest": true,
+      "exclusive_lock": true,
+      "backup_before_write": true,
+      "verify_after_write": true,
+      "stale_plan_policy": "deny"
+    }
+  },
+  "portable_policy": {
+    "enabled_by_default": false,
+    "targets": [
+      {
+        "id": "global-agents",
+        "path": "~/.codex/AGENTS.md",
+        "source": "dot_codex/AGENTS.md.tmpl",
+        "ownership": "merged",
+        "activation": "opt-in",
+        "materializer": "chezmoi",
+        "management_strategy": "merge-required"
+      },
+      {
+        "id": "default-agent",
+        "path": "~/.codex/agents/default.toml",
+        "source": "dot_codex/agents/default.toml.tmpl",
+        "ownership": "managed",
+        "activation": "opt-in",
+        "materializer": "chezmoi",
+        "management_strategy": "replace-after-adoption"
+      }
+    ]
+  },
+  "local_only": [
+    {
+      "id": "codex-config",
+      "path": "~/.codex/config.toml",
+      "ownership": "ignored",
+      "reason": "mixed-ownership-and-runtime-state"
+    }
+  ],
+  "excluded_from_git": [
+    "credentials",
+    "private-keys",
+    "sessions",
+    "logs",
+    "cache",
+    "sockets-and-locks",
+    "runtime-databases",
+    "memories",
+    "worktrees",
+    "plugin-cache",
+    "browser-state",
+    "backups",
+    "observed-inventory"
+  ]
+}

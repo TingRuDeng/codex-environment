@@ -1,0 +1,94 @@
+#!/bin/sh
+set -eu
+
+CODEX_ENV_SCRIPT_DIR=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd)
+export CODEX_ENV_SCRIPT_DIR
+. "$CODEX_ENV_SCRIPT_DIR/lib/common.sh"
+
+ROOT=$(codex_env_repo_root)
+TAG=
+OUTPUT_DIR=
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --tag)
+      [ "$#" -ge 2 ] || codex_env_die "--tag requires a value"
+      TAG=$2
+      shift 2
+      ;;
+    --output)
+      [ "$#" -ge 2 ] || codex_env_die "--output requires a directory"
+      OUTPUT_DIR=$2
+      shift 2
+      ;;
+    *)
+      codex_env_die "usage: scripts/release-check --tag vX.Y.Z --output PATH"
+      ;;
+  esac
+done
+
+[ -n "$TAG" ] || codex_env_die "--tag is required"
+[ -n "$OUTPUT_DIR" ] || codex_env_die "--output is required"
+printf '%s\n' "$TAG" |
+  grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' >/dev/null 2>&1 ||
+  codex_env_die "release tag must be vMAJOR.MINOR.PATCH"
+[ ! -e "$OUTPUT_DIR" ] && [ ! -L "$OUTPUT_DIR" ] ||
+  codex_env_die "output path must not already exist"
+
+git -C "$ROOT" rev-parse --verify HEAD >/dev/null 2>&1 ||
+  codex_env_die "release requires a committed Git HEAD"
+git -C "$ROOT" rev-parse --verify "$TAG^{commit}" >/dev/null 2>&1 ||
+  codex_env_die "release tag does not exist"
+HEAD_COMMIT=$(git -C "$ROOT" rev-parse HEAD)
+TAG_COMMIT=$(git -C "$ROOT" rev-parse "$TAG^{commit}")
+[ "$HEAD_COMMIT" = "$TAG_COMMIT" ] ||
+  codex_env_die "release tag does not point to the current HEAD"
+[ -z "$(git -C "$ROOT" status --porcelain)" ] ||
+  codex_env_die "release worktree must be clean"
+
+VERSION=$(sed -n '1p' "$ROOT/VERSION")
+[ "$TAG" = "v$VERSION" ] ||
+  codex_env_die "release tag does not match VERSION"
+[ "$VERSION" = \
+  "$(jq -r '.contract_version' "$ROOT/manifests/environment.json")" ] ||
+  codex_env_die "environment contract version does not match VERSION"
+[ "$VERSION" = \
+  "$(jq -r '.tool_version' "$ROOT/manifests/compatibility.json")" ] ||
+  codex_env_die "compatibility tool version does not match VERSION"
+[ "$VERSION" = \
+  "$(jq -r '.contract_version' "$ROOT/manifests/research.json")" ] ||
+  codex_env_die "research contract version does not match VERSION"
+
+find "$ROOT/scripts" -type f -exec sh -n {} +
+find "$ROOT" -path "$ROOT/.git" -prune -o \
+  -name '*.json' -type f -exec jq empty {} +
+"$ROOT/tests/run.sh"
+"$ROOT/scripts/doctor" >/dev/null
+
+mkdir "$OUTPUT_DIR"
+RELEASE_TMP=$(mktemp -d "${TMPDIR:-/tmp}/codex-environment-release.XXXXXX")
+trap 'rm -rf "$RELEASE_TMP"' 0 HUP INT TERM
+ARCHIVE_NAME="codex-environment-$VERSION.tar.gz"
+RAW_TAR="$RELEASE_TMP/codex-environment-$VERSION.tar"
+git -C "$ROOT" archive \
+  --format=tar \
+  --prefix="codex-environment-$VERSION/" \
+  "$TAG" >"$RAW_TAR"
+gzip -n -c "$RAW_TAR" >"$OUTPUT_DIR/$ARCHIVE_NAME"
+
+if tar -tf "$OUTPUT_DIR/$ARCHIVE_NAME" |
+  grep -E '(^|/)(\.git|auth\.json|\.env|state|backups)(/|$)' >/dev/null 2>&1; then
+  codex_env_die "release archive contains forbidden repository or runtime data"
+fi
+
+(
+  CDPATH= cd -P -- "$OUTPUT_DIR"
+  ARCHIVE_DIGEST=$(codex_env_sha256_file "$ARCHIVE_NAME")
+  printf '%s  %s\n' "$ARCHIVE_DIGEST" "$ARCHIVE_NAME" >SHA256SUMS
+  VERIFIED_DIGEST=$(codex_env_sha256_file "$ARCHIVE_NAME")
+  [ "$VERIFIED_DIGEST" = "$ARCHIVE_DIGEST" ]
+)
+
+printf 'RELEASE-CHECK passed tag=%s commit=%s\n' "$TAG" "$HEAD_COMMIT"
+printf 'Assets: %s %s\n' \
+  "$OUTPUT_DIR/$ARCHIVE_NAME" "$OUTPUT_DIR/SHA256SUMS"

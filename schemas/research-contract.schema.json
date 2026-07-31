@@ -1,0 +1,355 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:codex-environment:schema:research-contract:1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "contract_version",
+    "role",
+    "research_method",
+    "request",
+    "runtime",
+    "routing",
+    "privacy",
+    "evidence",
+    "output"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "contract_version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "role": {
+      "const": "optional-external-evidence"
+    },
+    "research_method": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "category",
+        "reference_implementation",
+        "availability"
+      ],
+      "properties": {
+        "category": {
+          "const": "external-evidence-research"
+        },
+        "reference_implementation": {
+          "const": "chatgpt-deep-research"
+        },
+        "availability": {
+          "const": "optional-service-dependent"
+        }
+      }
+    },
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "template",
+        "required_fields",
+        "privacy_review_required"
+      ],
+      "properties": {
+        "template": {
+          "const": "templates/deep-research-request.md"
+        },
+        "required_fields": {
+          "type": "array",
+          "uniqueItems": true,
+          "minItems": 9,
+          "maxItems": 9,
+          "items": {
+            "enum": [
+              "objective",
+              "decision-context",
+              "timeframe-or-as-of",
+              "source-policy",
+              "known-facts",
+              "assumptions",
+              "open-questions",
+              "exclusions",
+              "privacy-review"
+            ]
+          }
+        },
+        "privacy_review_required": {
+          "const": true
+        }
+      }
+    },
+    "runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "core_required",
+        "invocation",
+        "implicit_network",
+        "automatic_browser_control",
+        "api_integration",
+        "credentials_managed",
+        "conversation_state_managed",
+        "may_authorize_mutation"
+      ],
+      "properties": {
+        "core_required": {
+          "const": false
+        },
+        "invocation": {
+          "const": "explicit"
+        },
+        "implicit_network": {
+          "const": false
+        },
+        "automatic_browser_control": {
+          "const": false
+        },
+        "api_integration": {
+          "const": false
+        },
+        "credentials_managed": {
+          "const": false
+        },
+        "conversation_state_managed": {
+          "const": false
+        },
+        "may_authorize_mutation": {
+          "const": false
+        }
+      }
+    },
+    "routing": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "deep_research_requires_all",
+        "use_search_for",
+        "never_for",
+        "advisor_handoff"
+      ],
+      "properties": {
+        "deep_research_requires_all": {
+          "type": "array",
+          "uniqueItems": true,
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "enum": [
+              "external-current-or-niche-evidence",
+              "multi-step",
+              "multi-source"
+            ]
+          }
+        },
+        "use_search_for": {
+          "type": "array",
+          "uniqueItems": true,
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "enum": [
+              "quick-fact-lookup",
+              "single-source-current-fact"
+            ]
+          }
+        },
+        "never_for": {
+          "type": "array",
+          "uniqueItems": true,
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "enum": [
+              "local-code-analysis",
+              "local-runtime-diagnosis",
+              "sensitive-context-required"
+            ]
+          }
+        },
+        "advisor_handoff": {
+          "const": "optional-for-architecture-decisions"
+        }
+      }
+    },
+    "privacy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sanitization_required",
+        "allowed_inputs",
+        "forbidden_inputs",
+        "persist_raw_transcript",
+        "persist_uploaded_materials",
+        "persist_conversation_identifiers",
+        "committable_outputs"
+      ],
+      "properties": {
+        "sanitization_required": {
+          "const": true
+        },
+        "allowed_inputs": {
+          "type": "array",
+          "uniqueItems": true,
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "enum": [
+              "sanitized-problem-statement",
+              "public-repository-evidence",
+              "user-approved-nonsensitive-files"
+            ]
+          }
+        },
+        "forbidden_inputs": {
+          "type": "array",
+          "uniqueItems": true,
+          "minItems": 8,
+          "maxItems": 8,
+          "items": {
+            "enum": [
+              "credentials",
+              "tokens",
+              "cookies",
+              "private-keys",
+              "raw-private-source",
+              "raw-logs",
+              "session-data",
+              "personal-absolute-paths"
+            ]
+          }
+        },
+        "persist_raw_transcript": {
+          "const": false
+        },
+        "persist_uploaded_materials": {
+          "const": false
+        },
+        "persist_conversation_identifiers": {
+          "const": false
+        },
+        "committable_outputs": {
+          "type": "array",
+          "uniqueItems": true,
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "enum": [
+              "sanitized-summary",
+              "citation-list",
+              "adr-reference"
+            ]
+          }
+        }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source_priority",
+        "citation_required",
+        "source_links_required",
+        "claim_source_traceability_required",
+        "freshness_context_required",
+        "contradictions_required",
+        "missing_evidence_required"
+      ],
+      "properties": {
+        "source_priority": {
+          "type": "array",
+          "uniqueItems": true,
+          "minItems": 5,
+          "maxItems": 5,
+          "items": {
+            "enum": [
+              "official-documentation",
+              "official-source-repository",
+              "official-release-notes",
+              "primary-research",
+              "reputable-secondary-source"
+            ]
+          }
+        },
+        "citation_required": {
+          "const": true
+        },
+        "source_links_required": {
+          "const": true
+        },
+        "claim_source_traceability_required": {
+          "const": true
+        },
+        "freshness_context_required": {
+          "const": true
+        },
+        "contradictions_required": {
+          "const": true
+        },
+        "missing_evidence_required": {
+          "const": true
+        }
+      }
+    },
+    "output": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "trust_level",
+        "required_sections",
+        "statuses",
+        "requires_codex_verification",
+        "may_modify_local_state",
+        "may_authorize_git_or_release"
+      ],
+      "properties": {
+        "trust_level": {
+          "const": "advisory-only"
+        },
+        "required_sections": {
+          "type": "array",
+          "uniqueItems": true,
+          "minItems": 5,
+          "maxItems": 5,
+          "items": {
+            "enum": [
+              "summary",
+              "findings",
+              "citations",
+              "uncertainty",
+              "limitations"
+            ]
+          }
+        },
+        "statuses": {
+          "type": "array",
+          "uniqueItems": true,
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "enum": [
+              "READY",
+              "NEED_EVIDENCE",
+              "BLOCKED"
+            ]
+          }
+        },
+        "requires_codex_verification": {
+          "const": true
+        },
+        "may_modify_local_state": {
+          "const": false
+        },
+        "may_authorize_git_or_release": {
+          "const": false
+        }
+      }
+    }
+  }
+}

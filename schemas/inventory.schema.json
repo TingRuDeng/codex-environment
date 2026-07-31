@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:codex-environment:schema:inventory:1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "mode",
+    "platform",
+    "tools",
+    "codex",
+    "skills",
+    "observed_state"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "mode": {
+      "const": "observed"
+    },
+    "platform": {
+      "type": "object"
+    },
+    "tools": {
+      "type": "object"
+    },
+    "codex": {
+      "type": "object"
+    },
+    "skills": {
+      "type": "object"
+    },
+    "observed_state": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reference",
+        "created"
+      ],
+      "properties": {
+        "reference": {
+          "const": "xdg:codex-environment"
+        },
+        "created": {
+          "const": false
+        }
+      }
+    }
+  }
+}

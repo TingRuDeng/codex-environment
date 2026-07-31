@@ -1,0 +1,9 @@
+{
+  "$schema": "../schemas/skill-manifest.schema.json",
+  "schema_version": 1,
+  "mode": "audit",
+  "unmanaged_policy": "report",
+  "ownership_policy": "explicit",
+  "digest_algorithm": "sha256",
+  "entries": []
+}

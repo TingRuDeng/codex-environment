@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:codex-environment:schema:profile:1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "name",
+    "codex_policy_enabled",
+    "portable_policy_targets",
+    "homebrew_bundle_enabled",
+    "skills_mode",
+    "observed_state"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]+$"
+    },
+    "codex_policy_enabled": {
+      "type": "boolean"
+    },
+    "portable_policy_targets": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9-]*$"
+      }
+    },
+    "homebrew_bundle_enabled": {
+      "type": "boolean"
+    },
+    "skills_mode": {
+      "enum": [
+        "audit",
+        "enforce"
+      ]
+    },
+    "observed_state": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "relative_path",
+        "reference"
+      ],
+      "properties": {
+        "kind": {
+          "const": "xdg"
+        },
+        "relative_path": {
+          "const": "codex-environment"
+        },
+        "reference": {
+          "const": "xdg:codex-environment"
+        }
+      }
+    }
+  }
+}

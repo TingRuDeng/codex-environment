@@ -1,0 +1,111 @@
+#!/bin/sh
+set -eu
+
+CODEX_ENV_SCRIPT_DIR=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd)
+export CODEX_ENV_SCRIPT_DIR
+. "$CODEX_ENV_SCRIPT_DIR/lib/common.sh"
+
+ROOT=$(codex_env_repo_root)
+PROFILE="$ROOT/profiles/default.json"
+DRY_RUN=false
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --dry-run)
+      DRY_RUN=true
+      shift
+      ;;
+    --profile)
+      [ "$#" -ge 2 ] || codex_env_die "--profile requires a path"
+      PROFILE=$2
+      shift 2
+      ;;
+    *)
+      codex_env_die "usage: scripts/bootstrap --dry-run [--profile PATH]"
+      ;;
+  esac
+done
+
+if [ "$DRY_RUN" != true ]; then
+  printf 'ERROR: bootstrap is read-only; create and approve an explicit apply plan instead\n' >&2
+  exit 64
+fi
+
+codex_env_json_lint "$PROFILE" || codex_env_die "invalid profile JSON: $PROFILE"
+
+PROFILE_SCHEMA=$(codex_env_json_get "$PROFILE" schema_version) ||
+  codex_env_die "profile is missing schema_version"
+PROFILE_NAME=$(codex_env_json_get "$PROFILE" name) ||
+  codex_env_die "profile is missing name"
+POLICY_ENABLED=$(codex_env_json_get "$PROFILE" codex_policy_enabled) ||
+  codex_env_die "profile is missing codex_policy_enabled"
+BREW_ENABLED=$(codex_env_json_get "$PROFILE" homebrew_bundle_enabled) ||
+  codex_env_die "profile is missing homebrew_bundle_enabled"
+SKILLS_MODE=$(codex_env_json_get "$PROFILE" skills_mode) ||
+  codex_env_die "profile is missing skills_mode"
+MANIFEST_SKILLS_MODE=$(codex_env_json_get "$ROOT/manifests/skills.json" mode) ||
+  codex_env_die "skill manifest is missing mode"
+
+[ "$PROFILE_SCHEMA" = 1 ] ||
+  codex_env_die "profile does not satisfy the MVP contract"
+[ -n "$PROFILE_NAME" ] && [ "$PROFILE_NAME" != null ] ||
+  codex_env_die "profile does not satisfy the MVP contract"
+case "$POLICY_ENABLED" in
+  true | false)
+    ;;
+  *)
+    codex_env_die "profile does not satisfy the MVP contract"
+    ;;
+esac
+case "$BREW_ENABLED" in
+  true | false)
+    ;;
+  *)
+    codex_env_die "profile does not satisfy the MVP contract"
+    ;;
+esac
+case "$SKILLS_MODE" in
+  audit | enforce)
+    ;;
+  *)
+    codex_env_die "profile does not satisfy the MVP contract"
+    ;;
+esac
+
+[ "$SKILLS_MODE" = "$MANIFEST_SKILLS_MODE" ] ||
+  codex_env_die "profile skills_mode does not match the skill manifest"
+
+printf 'DRY-RUN codex-environment profile=%s\n' "$PROFILE_NAME"
+printf 'No files, packages, credentials, or external systems will be modified.\n'
+printf 'Observed state reference (not created): %s\n' "$(codex_env_state_reference)"
+
+"$ROOT/scripts/doctor"
+"$ROOT/scripts/inventory"
+if codex_env_use_jq; then
+  "$ROOT/scripts/plan" --profile "$PROFILE"
+  "$ROOT/scripts/skill-audit"
+else
+  printf 'BLOCKED jq is missing; plan generation and per-skill provenance audit cannot run before dependencies are installed.\n'
+fi
+
+if [ "$BREW_ENABLED" = true ]; then
+  if ! codex_env_have brew; then
+    printf 'BLOCKED Homebrew prerequisite is missing; automatic installation is out of scope.\n'
+  elif codex_env_brew_bundle_check "$ROOT/Brewfile"; then
+    printf 'NOOP Homebrew dependency set is already satisfied.\n'
+  else
+    printf 'WOULD RUN brew bundle --file=%s\n' "$ROOT/Brewfile"
+  fi
+else
+  printf 'SKIP Homebrew dependency set disabled by profile.\n'
+fi
+
+if [ "$POLICY_ENABLED" = true ]; then
+  printf 'PLAN Codex policy targets are evaluated read-only by bootstrap; apply still requires an exact digest approval.\n'
+else
+  printf 'SKIP Codex policy is disabled by profile; no ~/.codex target is selected.\n'
+fi
+
+printf 'Skill mode: %s. This run only audits provenance; it never installs or removes skills.\n' \
+  "$SKILLS_MODE"
+printf 'DRY-RUN complete. Use plan --for-apply, review its output, then apply with the exact approved digest.\n'

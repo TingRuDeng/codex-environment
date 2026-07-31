@@ -1,0 +1,14 @@
+{
+  "$schema": "../schemas/profile.schema.json",
+  "schema_version": 1,
+  "name": "default",
+  "codex_policy_enabled": false,
+  "portable_policy_targets": [],
+  "homebrew_bundle_enabled": true,
+  "skills_mode": "audit",
+  "observed_state": {
+    "kind": "xdg",
+    "relative_path": "codex-environment",
+    "reference": "xdg:codex-environment"
+  }
+}

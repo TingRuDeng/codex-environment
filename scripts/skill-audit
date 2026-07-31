@@ -1,0 +1,148 @@
+#!/bin/sh
+set -eu
+
+CODEX_ENV_SCRIPT_DIR=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd)
+export CODEX_ENV_SCRIPT_DIR
+. "$CODEX_ENV_SCRIPT_DIR/lib/common.sh"
+
+ROOT=$(codex_env_repo_root)
+MANIFEST="$ROOT/manifests/skills.json"
+VERBOSE=false
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --manifest)
+      [ "$#" -ge 2 ] || codex_env_die "--manifest requires a path"
+      MANIFEST=$2
+      shift 2
+      ;;
+    --verbose)
+      VERBOSE=true
+      shift
+      ;;
+    *)
+      codex_env_die "usage: scripts/skill-audit [--manifest PATH] [--verbose]"
+      ;;
+  esac
+done
+
+codex_env_use_jq || codex_env_die "jq is required for skill audit"
+codex_env_json_lint "$MANIFEST" || codex_env_die "invalid JSON: $MANIFEST"
+jq -e '
+  .schema_version == 1 and
+  (.mode == "audit" or .mode == "enforce") and
+  (.unmanaged_policy == "report" or .unmanaged_policy == "fail") and
+  .ownership_policy == "explicit" and
+  .digest_algorithm == "sha256" and
+  (.entries | type == "array") and
+  all(.entries[];
+    (.id | (type == "string" and test("^[A-Za-z0-9._:-]+$"))) and
+    (.install_target == "codex" or .install_target == "agents") and
+    (.ownership == "managed" or
+     .ownership == "imported" or
+     .ownership == "ignored") and
+    (.desired.source | type == "object") and
+    (.desired.source.type == "git" or
+     .desired.source.type == "package" or
+     .desired.source.type == "builtin" or
+     .desired.source.type == "local") and
+    (.desired.source.locator | (type == "string" and length > 0)) and
+    (.desired.ref | (type == "string" and length > 0)) and
+    (.desired.version | (type == "string" and length > 0)) and
+    (.desired.digest | (type == "string" and test("^sha256:[0-9a-f]{64}$"))) and
+    (.desired.license | (type == "string" and length > 0)) and
+    (.provenance | type == "object") and
+    (.provenance.status == "verified" or
+     .provenance.status == "unknown" or
+     .provenance.status == "conflict") and
+    (
+      .provenance.resolved_ref == null or
+      (.provenance.resolved_ref | (type == "string" and length > 0))
+    ) and
+    (
+      .provenance.digest == null or
+      (.provenance.digest | (type == "string" and test("^sha256:[0-9a-f]{64}$")))
+    ) and
+    (
+      .provenance.license == null or
+      (.provenance.license | (type == "string" and length > 0))
+    ) and
+    (
+      .provenance.verified_at == null or
+      (.provenance.verified_at | type == "string")
+    )
+  )
+' "$MANIFEST" >/dev/null || codex_env_die "skill manifest does not satisfy the MVP contract"
+
+MODE=$(jq -r '.mode' "$MANIFEST")
+UNMANAGED_POLICY=$(jq -r '.unmanaged_policy' "$MANIFEST")
+DESIRED_COUNT=$(jq '.entries | length' "$MANIFEST")
+MISSING_COUNT=0
+UNMANAGED_COUNT=0
+PROVENANCE_COUNT=$(jq '[.entries[] | select(.provenance.status != "verified")] | length' "$MANIFEST")
+
+AUDIT_TMP=$(mktemp -d "${TMPDIR:-/tmp}/codex-environment-skill-audit.XXXXXX")
+trap 'rm -rf "$AUDIT_TMP"' 0 HUP INT TERM
+ENTRIES_FILE="$AUDIT_TMP/entries.tsv"
+MISSING_FILE="$AUDIT_TMP/missing.tsv"
+
+jq -r '.entries[] | [.id, .install_target] | @tsv' "$MANIFEST" >"$ENTRIES_FILE"
+: >"$MISSING_FILE"
+
+while IFS='	' read -r skill_id install_target; do
+    case "$install_target" in
+      codex)
+        skill_root="${HOME:?HOME is required}/.codex/skills"
+        ;;
+      agents)
+        skill_root="$HOME/.agents/skills"
+        ;;
+      *)
+        printf 'FAIL invalid install target: %s (%s)\n' "$skill_id" "$install_target" >&2
+        exit 2
+        ;;
+    esac
+    if [ ! -d "$skill_root/$skill_id" ]; then
+      printf '%s\t%s\n' "$skill_id" "$install_target"
+    fi
+  done <"$ENTRIES_FILE" >"$MISSING_FILE"
+
+MISSING_COUNT=$(wc -l <"$MISSING_FILE" | tr -d ' ')
+
+for install_target in codex agents; do
+  case "$install_target" in
+    codex)
+      skill_root="${HOME:?HOME is required}/.codex/skills"
+      ;;
+    agents)
+      skill_root="$HOME/.agents/skills"
+      ;;
+  esac
+  [ -d "$skill_root" ] || continue
+  for skill_path in "$skill_root"/*; do
+    [ -d "$skill_path" ] || continue
+    skill_id=${skill_path##*/}
+    if ! jq -e --arg id "$skill_id" --arg target "$install_target" \
+      'any(.entries[]; .id == $id and .install_target == $target)' "$MANIFEST" >/dev/null; then
+      UNMANAGED_COUNT=$((UNMANAGED_COUNT + 1))
+      if [ "$VERBOSE" = true ]; then
+        printf 'UNMANAGED %s:%s\n' "$install_target" "$skill_id"
+      fi
+    fi
+  done
+done
+
+if [ "$VERBOSE" = true ] && [ "$MISSING_COUNT" -gt 0 ]; then
+  while IFS='	' read -r skill_id install_target; do
+    printf 'MISSING %s:%s\n' "$install_target" "$skill_id"
+  done <"$MISSING_FILE"
+fi
+
+printf 'Skill provenance audit: mode=%s desired=%s missing=%s unmanaged=%s unverified=%s\n' \
+  "$MODE" "$DESIRED_COUNT" "$MISSING_COUNT" "$UNMANAGED_COUNT" "$PROVENANCE_COUNT"
+
+if [ "$MODE" = enforce ] &&
+  { [ "$MISSING_COUNT" -gt 0 ] || [ "$PROVENANCE_COUNT" -gt 0 ] ||
+    { [ "$UNMANAGED_POLICY" = fail ] && [ "$UNMANAGED_COUNT" -gt 0 ]; }; }; then
+  exit 1
+fi

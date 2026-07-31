@@ -1,0 +1,319 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:codex-environment:schema:environment-contract:1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "contract_version",
+    "platform",
+    "reproducibility",
+    "state",
+    "managers",
+    "lifecycle",
+    "portable_policy",
+    "local_only",
+    "excluded_from_git"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "contract_version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "platform": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "os",
+        "architectures"
+      ],
+      "properties": {
+        "os": {
+          "const": "darwin"
+        },
+        "architectures": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "arm64",
+              "x86_64"
+            ]
+          }
+        }
+      }
+    },
+    "reproducibility": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "level",
+        "does_not_guarantee"
+      ],
+      "properties": {
+        "level": {
+          "const": "declaration"
+        },
+        "does_not_guarantee": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "state": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "relative_path",
+        "reference",
+        "tracked_in_git"
+      ],
+      "properties": {
+        "kind": {
+          "const": "xdg"
+        },
+        "relative_path": {
+          "const": "codex-environment"
+        },
+        "reference": {
+          "const": "xdg:codex-environment"
+        },
+        "tracked_in_git": {
+          "const": false
+        }
+      }
+    },
+    "managers": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "portable_policy",
+        "dependency_set",
+        "skill_provenance",
+        "policy_engine"
+      ],
+      "properties": {
+        "portable_policy": {
+          "const": "chezmoi"
+        },
+        "dependency_set": {
+          "const": "homebrew-bundle"
+        },
+        "skill_provenance": {
+          "const": "manifest"
+        },
+        "policy_engine": {
+          "const": "builtin"
+        }
+      }
+    },
+    "lifecycle": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode",
+        "mutations_enabled",
+        "required_sequence",
+        "ownership_modes",
+        "condition_types",
+        "mutation_requirements"
+      ],
+      "properties": {
+        "mode": {
+          "enum": [
+            "safe-observer",
+            "controlled-reconciler"
+          ]
+        },
+        "mutations_enabled": {
+          "type": "boolean"
+        },
+        "required_sequence": {
+          "const": [
+            "discover",
+            "plan",
+            "approve",
+            "apply",
+            "verify",
+            "record-state"
+          ]
+        },
+        "ownership_modes": {
+          "type": "array",
+          "uniqueItems": true,
+          "minItems": 4,
+          "maxItems": 4,
+          "items": {
+            "enum": [
+              "managed",
+              "merged",
+              "imported",
+              "ignored"
+            ]
+          }
+        },
+        "condition_types": {
+          "type": "array",
+          "uniqueItems": true,
+          "minItems": 5,
+          "maxItems": 5,
+          "items": {
+            "enum": [
+              "Ready",
+              "Drifted",
+              "Conflict",
+              "Missing",
+              "Blocked"
+            ]
+          }
+        },
+        "mutation_requirements": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "plan_digest",
+            "exclusive_lock",
+            "backup_before_write",
+            "verify_after_write",
+            "stale_plan_policy"
+          ],
+          "properties": {
+            "plan_digest": {
+              "const": true
+            },
+            "exclusive_lock": {
+              "const": true
+            },
+            "backup_before_write": {
+              "const": true
+            },
+            "verify_after_write": {
+              "const": true
+            },
+            "stale_plan_policy": {
+              "const": "deny"
+            }
+          }
+        }
+      }
+    },
+    "portable_policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled_by_default",
+        "targets"
+      ],
+      "properties": {
+        "enabled_by_default": {
+          "const": false
+        },
+        "targets": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "path",
+              "source",
+              "ownership",
+              "activation",
+              "materializer",
+              "management_strategy"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9-]*$"
+              },
+              "path": {
+                "type": "string",
+                "pattern": "^~/\\.codex/"
+              },
+              "source": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._/-]+$"
+              },
+              "ownership": {
+                "enum": [
+                  "managed",
+                  "merged",
+                  "imported",
+                  "ignored"
+                ]
+              },
+              "activation": {
+                "const": "opt-in"
+              },
+              "materializer": {
+                "const": "chezmoi"
+              },
+              "management_strategy": {
+                "enum": [
+                  "replace-after-adoption",
+                  "merge-required",
+                  "observe-only"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "local_only": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "path",
+          "ownership",
+          "reason"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]*$"
+          },
+          "path": {
+            "type": "string",
+            "pattern": "^~/\\."
+          },
+          "ownership": {
+            "const": "ignored"
+          },
+          "reason": {
+            "type": "string",
+            "pattern": "^[^\\t\\r\\n]+$"
+          }
+        }
+      }
+    },
+    "excluded_from_git": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  }
+}

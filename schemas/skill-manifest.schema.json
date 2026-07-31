@@ -1,0 +1,170 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:codex-environment:schema:skill-manifest:1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "mode",
+    "unmanaged_policy",
+    "ownership_policy",
+    "digest_algorithm",
+    "entries"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "mode": {
+      "enum": [
+        "audit",
+        "enforce"
+      ]
+    },
+    "unmanaged_policy": {
+      "enum": [
+        "report",
+        "fail"
+      ]
+    },
+    "ownership_policy": {
+      "const": "explicit"
+    },
+    "digest_algorithm": {
+      "const": "sha256"
+    },
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "install_target",
+          "ownership",
+          "desired",
+          "provenance"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._:-]+$"
+          },
+          "install_target": {
+            "enum": [
+              "codex",
+              "agents"
+            ]
+          },
+          "ownership": {
+            "enum": [
+              "managed",
+              "imported",
+              "ignored"
+            ]
+          },
+          "desired": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "source",
+              "ref",
+              "version",
+              "digest",
+              "license"
+            ],
+            "properties": {
+              "source": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "type",
+                  "locator"
+                ],
+                "properties": {
+                  "type": {
+                    "enum": [
+                      "git",
+                      "package",
+                      "builtin",
+                      "local"
+                    ]
+                  },
+                  "locator": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              "ref": {
+                "type": "string",
+                "minLength": 1
+              },
+              "version": {
+                "type": "string",
+                "minLength": 1
+              },
+              "digest": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              "license": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          "provenance": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "resolved_ref",
+              "digest",
+              "license",
+              "verified_at",
+              "status"
+            ],
+            "properties": {
+              "resolved_ref": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "digest": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              "license": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "verified_at": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time"
+              },
+              "status": {
+                "enum": [
+                  "verified",
+                  "unknown",
+                  "conflict"
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

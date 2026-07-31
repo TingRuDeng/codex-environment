@@ -1,0 +1,16 @@
+{
+  "$schema": "../../schemas/profile.schema.json",
+  "schema_version": 1,
+  "name": "enabled-merged-target",
+  "codex_policy_enabled": true,
+  "portable_policy_targets": [
+    "global-agents"
+  ],
+  "homebrew_bundle_enabled": true,
+  "skills_mode": "audit",
+  "observed_state": {
+    "kind": "xdg",
+    "relative_path": "codex-environment",
+    "reference": "xdg:codex-environment"
+  }
+}

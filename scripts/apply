@@ -1,0 +1,538 @@
+#!/bin/sh
+set -eu
+
+CODEX_ENV_SCRIPT_DIR=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd)
+export CODEX_ENV_SCRIPT_DIR
+. "$CODEX_ENV_SCRIPT_DIR/lib/common.sh"
+. "$CODEX_ENV_SCRIPT_DIR/lib/transaction.sh"
+
+ROOT=$(codex_env_repo_root)
+PROFILE="$ROOT/profiles/default.json"
+PLAN_FILE=
+APPROVED_DIGEST=
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --plan)
+      [ "$#" -ge 2 ] || codex_env_die "--plan requires a path"
+      PLAN_FILE=$2
+      shift 2
+      ;;
+    --profile)
+      [ "$#" -ge 2 ] || codex_env_die "--profile requires a path"
+      PROFILE=$2
+      shift 2
+      ;;
+    --approve)
+      [ "$#" -ge 2 ] || codex_env_die "--approve requires a plan digest"
+      APPROVED_DIGEST=$2
+      shift 2
+      ;;
+    *)
+      codex_env_die "usage: scripts/apply --plan PATH --approve sha256:DIGEST [--profile PATH]"
+      ;;
+  esac
+done
+
+[ -n "$PLAN_FILE" ] || codex_env_die "--plan is required"
+[ -n "$APPROVED_DIGEST" ] || codex_env_die "--approve is required"
+[ -f "$PLAN_FILE" ] && [ ! -L "$PLAN_FILE" ] ||
+  codex_env_die "plan must be a regular, non-symbolic-link file"
+codex_env_valid_digest "$APPROVED_DIGEST" ||
+  codex_env_die "approved digest is invalid"
+codex_env_use_jq || codex_env_die "jq is required to apply a plan"
+codex_env_json_lint "$PLAN_FILE" || codex_env_die "invalid plan JSON"
+
+umask 077
+APPLY_TMP=$(mktemp -d "${TMPDIR:-/tmp}/codex-environment-apply.XXXXXX")
+PLAN_CANONICAL="$APPLY_TMP/plan-canonical.json"
+FRESH_PLAN="$APPLY_TMP/fresh-plan.json"
+ADOPT_IDS_FILE="$APPLY_TMP/adopt-ids"
+RESOURCE_ROWS="$APPLY_TMP/resources.tsv"
+BACKUP_ROWS="$APPLY_TMP/backup-resources.ndjson"
+BACKUP_BASE="$APPLY_TMP/backup-base.json"
+BACKUP_FINAL="$APPLY_TMP/backup-manifest.json"
+APPLIED_IDS="$APPLY_TMP/applied-ids"
+: >"$ADOPT_IDS_FILE"
+: >"$BACKUP_ROWS"
+: >"$APPLIED_IDS"
+
+LOCK_HELD=false
+RUN_STATE_READY=false
+BACKUP_MANIFEST_READY=false
+APPLY_WRITES_STARTED=false
+APPLY_COMMITTED=false
+STATE_DIR=
+LOCK_DIR=
+RUN_ID=
+RUN_STATE=
+BACKUP_DIR=
+BACKUP_MANIFEST=
+BACKUP_REFERENCE=
+PLAN_DIGEST=
+
+timestamp() {
+  date -u '+%Y-%m-%dT%H:%M:%SZ'
+}
+
+add_manifest_digest() {
+  codex_env_digest_source=$1
+  codex_env_digest_output=$2
+  codex_env_digest_canonical="$APPLY_TMP/manifest-canonical.json"
+  jq -cS 'del(.manifest_digest)' \
+    "$codex_env_digest_source" >"$codex_env_digest_canonical" ||
+    return 1
+  codex_env_digest_value=$(
+    codex_env_sha256_file "$codex_env_digest_canonical"
+  ) || return 1
+  jq --arg digest "sha256:$codex_env_digest_value" \
+    '. + {manifest_digest: $digest}' \
+    "$codex_env_digest_source" >"$codex_env_digest_output"
+}
+
+write_run_state() {
+  codex_env_run_status=$1
+  codex_env_run_error=$2
+  codex_env_run_tmp="$APPLY_TMP/run-state.json"
+  jq -n \
+    --arg schema "../../schemas/run-state.schema.json" \
+    --arg run_id "$RUN_ID" \
+    --arg plan_digest "$PLAN_DIGEST" \
+    --arg status "$codex_env_run_status" \
+    --arg backup_manifest "$BACKUP_REFERENCE" \
+    --arg updated_at "$(timestamp)" \
+    --arg error "$codex_env_run_error" \
+    '{
+      "$schema": $schema,
+      schema_version: 1,
+      run_id: $run_id,
+      plan_digest: $plan_digest,
+      status: $status,
+      backup_manifest: $backup_manifest,
+      updated_at: $updated_at,
+      error: (if $error == "" then null else $error end)
+    }' >"$codex_env_run_tmp" || return 1
+  codex_env_atomic_json_write "$codex_env_run_tmp" "$RUN_STATE"
+}
+
+build_applied_manifest() {
+  codex_env_applied_output=$1
+  codex_env_applied_ids_json="$APPLY_TMP/applied-ids.json"
+  codex_env_applied_base="$APPLY_TMP/applied-base.json"
+  jq -Rn '[inputs]' <"$APPLIED_IDS" >"$codex_env_applied_ids_json" ||
+    return 1
+  jq --slurpfile ids "$codex_env_applied_ids_json" '
+    .resources |= map(
+      select(.id as $id | ($ids[0] | index($id)) != null)
+    ) |
+    del(.manifest_digest)
+  ' "$BACKUP_MANIFEST" >"$codex_env_applied_base" || return 1
+  jq -e '.resources | length > 0' "$codex_env_applied_base" >/dev/null ||
+    return 1
+  add_manifest_digest "$codex_env_applied_base" "$codex_env_applied_output"
+}
+
+cleanup() {
+  codex_env_cleanup_status=$?
+  trap - 0 HUP INT TERM
+
+  if [ "$codex_env_cleanup_status" -ne 0 ] &&
+    [ "$APPLY_COMMITTED" = false ]; then
+    if [ "$APPLY_WRITES_STARTED" = true ] &&
+      [ "$BACKUP_MANIFEST_READY" = true ]; then
+      codex_env_partial_manifest="$BACKUP_DIR/applied-manifest.json"
+      if [ "$RUN_STATE_READY" = true ]; then
+        write_run_state rolling_back \
+          "apply failed; automatic rollback started" >/dev/null 2>&1 || :
+      fi
+      if build_applied_manifest "$codex_env_partial_manifest" &&
+        codex_env_restore_manifest "$codex_env_partial_manifest" true; then
+        if [ "$RUN_STATE_READY" = true ]; then
+          write_run_state rolled_back \
+            "apply failed; automatic rollback completed" >/dev/null 2>&1 || :
+        fi
+      elif [ "$RUN_STATE_READY" = true ]; then
+        write_run_state rollback_failed \
+          "apply failed and automatic rollback requires manual recovery" \
+          >/dev/null 2>&1 || :
+      fi
+      rm -f "$codex_env_partial_manifest"
+    elif [ "$RUN_STATE_READY" = true ]; then
+      write_run_state failed "apply failed before any target write" \
+        >/dev/null 2>&1 || :
+    fi
+  fi
+
+  if [ "$LOCK_HELD" = true ]; then
+    rm -f "$LOCK_DIR/owner.json"
+    rmdir "$LOCK_DIR" >/dev/null 2>&1 || :
+  fi
+  rm -rf "$APPLY_TMP"
+  exit "$codex_env_cleanup_status"
+}
+
+trap cleanup 0
+trap 'exit 130' HUP INT TERM
+
+jq -cS 'del(.plan_digest)' "$PLAN_FILE" >"$PLAN_CANONICAL" ||
+  codex_env_die "unable to canonicalize plan"
+CALCULATED_PLAN_DIGEST=$(
+  codex_env_sha256_file "$PLAN_CANONICAL"
+) || codex_env_die "unable to digest plan"
+PLAN_DIGEST=$(jq -r '.plan_digest' "$PLAN_FILE")
+[ "$PLAN_DIGEST" = "sha256:$CALCULATED_PLAN_DIGEST" ] ||
+  codex_env_die "plan digest does not match plan contents"
+[ "$APPROVED_DIGEST" = "$PLAN_DIGEST" ] ||
+  codex_env_die "approval does not match the exact plan digest"
+
+VERSION=$(sed -n '1p' "$ROOT/VERSION")
+MANIFEST_VERSION=$(jq -r '.contract_version' "$ROOT/manifests/environment.json")
+jq -e \
+  --arg version "$VERSION" '
+    .schema_version == 1 and
+    .contract_version == $version and
+    .mode == "apply" and
+    .intent == "plan" and
+    (.profile | type == "string" and length > 0) and
+    .mutations.allowed == true and
+    .mutations.state_dir_created == false and
+    .state.reference == "xdg:codex-environment" and
+    .state.tracked_in_git == false and
+    (.resources | type == "array" and length > 0) and
+    ([.resources[] | select(.write_allowed == true)] | length) > 0 and
+    all(.resources[];
+      if .write_allowed then
+        .kind == "portable-policy" and
+        .ownership == "managed" and
+        (.action == "create" or .action == "adopt") and
+        (.condition == "Missing" or .condition == "Drifted") and
+        (.desired_digest | type == "string" and
+          test("^sha256:[0-9a-f]{64}$"))
+      else
+        (.action == "none" or .action == "observe")
+      end
+    )
+  ' "$PLAN_FILE" >/dev/null ||
+  codex_env_die "plan is not an executable controlled-reconciler plan"
+[ "$VERSION" = "$MANIFEST_VERSION" ] ||
+  codex_env_die "VERSION and environment contract are inconsistent"
+
+codex_env_json_lint "$PROFILE" || codex_env_die "invalid profile JSON"
+PROFILE_NAME=$(jq -r '.name' "$PROFILE")
+PLAN_PROFILE=$(jq -r '.profile' "$PLAN_FILE")
+[ "$PROFILE_NAME" = "$PLAN_PROFILE" ] ||
+  codex_env_die "profile does not match the approved plan"
+"$ROOT/scripts/migrate-state" --check --json >/dev/null ||
+  codex_env_die "local state is not compatible with this release"
+
+STATE_DIR=$(codex_env_state_dir)
+codex_env_prepare_state_dir ||
+  codex_env_die "unable to prepare a secure state directory"
+[ ! -L "$STATE_DIR" ] || codex_env_die "state directory may not be a symlink"
+LOCK_DIR="$STATE_DIR/lock"
+if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+  codex_env_die "another apply or rollback holds the exclusive state lock"
+fi
+chmod 700 "$LOCK_DIR" || codex_env_die "unable to secure state lock"
+LOCK_HELD=true
+
+PLAN_SUFFIX=$(printf '%s\n' "$PLAN_DIGEST" | sed 's/^sha256://' | cut -c1-12)
+RUN_ID="$(date -u '+%Y%m%dT%H%M%SZ')-$$-$PLAN_SUFFIX"
+BACKUP_REFERENCE="backups/$RUN_ID/manifest.json"
+
+codex_env_prepare_state_subdir runs ||
+  codex_env_die "unable to prepare run state directory"
+codex_env_prepare_state_subdir backups ||
+  codex_env_die "unable to prepare backup directory"
+RUN_DIR="$STATE_DIR/runs/$RUN_ID"
+BACKUP_DIR="$STATE_DIR/backups/$RUN_ID"
+[ ! -e "$RUN_DIR" ] && [ ! -L "$RUN_DIR" ] ||
+  codex_env_die "run identifier collision"
+[ ! -e "$BACKUP_DIR" ] && [ ! -L "$BACKUP_DIR" ] ||
+  codex_env_die "backup identifier collision"
+mkdir "$RUN_DIR" "$BACKUP_DIR" ||
+  codex_env_die "unable to create run directories"
+chmod 700 "$RUN_DIR" "$BACKUP_DIR" ||
+  codex_env_die "unable to secure run directories"
+codex_env_prepare_state_subdir "backups/$RUN_ID/files" ||
+  codex_env_die "unable to create backup file directory"
+RUN_STATE="$RUN_DIR/state.json"
+BACKUP_MANIFEST="$BACKUP_DIR/manifest.json"
+
+LOCK_OWNER="$APPLY_TMP/lock-owner.json"
+jq -n \
+  --arg run_id "$RUN_ID" \
+  --arg plan_digest "$PLAN_DIGEST" \
+  --argjson pid "$$" \
+  --arg acquired_at "$(timestamp)" \
+  '{
+    run_id: $run_id,
+    plan_digest: $plan_digest,
+    pid: $pid,
+    acquired_at: $acquired_at
+  }' >"$LOCK_OWNER" ||
+  codex_env_die "unable to create lock metadata"
+codex_env_atomic_json_write "$LOCK_OWNER" "$LOCK_DIR/owner.json" ||
+  codex_env_die "unable to record lock metadata"
+
+write_run_state locked "" || codex_env_die "unable to record locked run state"
+RUN_STATE_READY=true
+
+jq -r '
+  .resources[] |
+  select(.write_allowed == true and .action == "adopt") |
+  .id
+' "$PLAN_FILE" >"$ADOPT_IDS_FILE" ||
+  codex_env_die "unable to read adoption decisions"
+
+set -- "$ROOT/scripts/plan" --json --intent plan --for-apply --profile "$PROFILE"
+while IFS= read -r codex_env_adopt_id; do
+  [ -n "$codex_env_adopt_id" ] || continue
+  set -- "$@" --adopt "$codex_env_adopt_id"
+done <"$ADOPT_IDS_FILE"
+"$@" >"$FRESH_PLAN" ||
+  codex_env_die "unable to reconstruct the approved plan"
+FRESH_DIGEST=$(jq -r '.plan_digest' "$FRESH_PLAN")
+[ "$FRESH_DIGEST" = "$PLAN_DIGEST" ] ||
+  codex_env_die "stale plan denied: inputs or observations changed"
+write_run_state validated "" ||
+  codex_env_die "unable to record validated run state"
+
+jq -r '
+  .resources[] |
+  select(.write_allowed == true) |
+  [
+    .id,
+    .path,
+    .action,
+    .desired_digest,
+    (.observed.exists | tostring),
+    (.observed.digest // "")
+  ] |
+  @tsv
+' "$FRESH_PLAN" >"$RESOURCE_ROWS" ||
+  codex_env_die "unable to enumerate writable resources"
+
+while IFS='	' read -r \
+  resource_id \
+  resource_path \
+  resource_action \
+  desired_digest \
+  observed_exists \
+  observed_digest; do
+  jq -e \
+    --arg id "$resource_id" \
+    --arg path "$resource_path" '
+      any(
+        .portable_policy.targets[];
+        .id == $id and
+        .path == $path and
+        .ownership == "managed" and
+        .materializer == "chezmoi"
+      )
+    ' "$ROOT/manifests/environment.json" >/dev/null ||
+    codex_env_die "writable resource is not an exact managed manifest target"
+  codex_env_assert_safe_target "$resource_path" ||
+    codex_env_die "unsafe managed target denied"
+  resource_target=$(codex_env_target_absolute "$resource_path") ||
+    codex_env_die "invalid managed target path"
+  rendered_file="$APPLY_TMP/rendered-$resource_id"
+  codex_env_render_target \
+    "$ROOT/chezmoi" "$PROFILE_NAME" "$resource_target" "$rendered_file" ||
+    codex_env_die "unable to render managed target"
+  rendered_digest=$(
+    codex_env_sha256_file "$rendered_file"
+  ) || codex_env_die "unable to digest rendered target"
+  [ "sha256:$rendered_digest" = "$desired_digest" ] ||
+    codex_env_die "rendered target differs from the approved plan"
+
+  pre_digest_json=null
+  pre_mode_json=null
+  backup_file_json=null
+  if [ "$observed_exists" = true ]; then
+    [ -f "$resource_target" ] && [ ! -L "$resource_target" ] ||
+      codex_env_die "managed target changed before backup"
+    current_digest=$(
+      codex_env_sha256_file "$resource_target"
+    ) || codex_env_die "unable to digest managed target"
+    [ "sha256:$current_digest" = "$observed_digest" ] ||
+      codex_env_die "managed target changed before backup"
+    pre_mode=$(codex_env_file_mode "$resource_target") ||
+      codex_env_die "unable to read managed target mode"
+    backup_relative="files/$resource_id"
+    backup_target="$BACKUP_DIR/$backup_relative"
+    [ ! -e "$backup_target" ] && [ ! -L "$backup_target" ] ||
+      codex_env_die "backup target already exists"
+    cp "$resource_target" "$backup_target" ||
+      codex_env_die "unable to back up managed target"
+    chmod 600 "$backup_target" ||
+      codex_env_die "unable to secure managed target backup"
+    backup_digest=$(
+      codex_env_sha256_file "$backup_target"
+    ) || codex_env_die "unable to verify managed target backup"
+    [ "$backup_digest" = "$current_digest" ] ||
+      codex_env_die "managed target backup verification failed"
+    pre_digest_json="sha256:$current_digest"
+    pre_mode_json=$pre_mode
+    backup_file_json=$backup_relative
+  else
+    if [ -e "$resource_target" ] || [ -L "$resource_target" ]; then
+      codex_env_die "managed target appeared before backup"
+    fi
+  fi
+
+  jq -n \
+    --arg id "$resource_id" \
+    --arg path "$resource_path" \
+    --argjson pre_exists "$observed_exists" \
+    --arg pre_digest "$pre_digest_json" \
+    --arg pre_mode "$pre_mode_json" \
+    --arg backup_file "$backup_file_json" \
+    --arg applied_digest "$desired_digest" \
+    '{
+      id: $id,
+      path: $path,
+      ownership: "managed",
+      pre_exists: $pre_exists,
+      pre_digest: (if $pre_digest == "null" then null else $pre_digest end),
+      pre_mode: (if $pre_mode == "null" then null else $pre_mode end),
+      backup_file: (if $backup_file == "null" then null else $backup_file end),
+      applied_digest: $applied_digest
+    }' >>"$BACKUP_ROWS" ||
+    codex_env_die "unable to construct backup manifest"
+done <"$RESOURCE_ROWS"
+
+jq -n \
+  --arg schema "../../../schemas/backup-manifest.schema.json" \
+  --arg run_id "$RUN_ID" \
+  --arg plan_digest "$PLAN_DIGEST" \
+  --arg created_at "$(timestamp)" \
+  --slurpfile resources "$BACKUP_ROWS" \
+  '{
+    "$schema": $schema,
+    schema_version: 1,
+    run_id: $run_id,
+    plan_digest: $plan_digest,
+    created_at: $created_at,
+    resources: $resources
+  }' >"$BACKUP_BASE" ||
+  codex_env_die "unable to finalize backup manifest"
+add_manifest_digest "$BACKUP_BASE" "$BACKUP_FINAL" ||
+  codex_env_die "unable to bind backup manifest digest"
+codex_env_backup_manifest_valid "$BACKUP_FINAL" ||
+  codex_env_die "backup manifest failed semantic validation"
+codex_env_atomic_json_write "$BACKUP_FINAL" "$BACKUP_MANIFEST" ||
+  codex_env_die "unable to persist backup manifest before write"
+BACKUP_MANIFEST_READY=true
+write_run_state backed_up "" ||
+  codex_env_die "unable to record backed-up run state"
+
+while IFS='	' read -r \
+  resource_id \
+  resource_path \
+  resource_action \
+  desired_digest \
+  observed_exists \
+  observed_digest; do
+  codex_env_assert_safe_target "$resource_path" ||
+    codex_env_die "managed target became unsafe before apply"
+  resource_target=$(codex_env_target_absolute "$resource_path") ||
+    codex_env_die "invalid managed target path"
+  if [ "$observed_exists" = true ]; then
+    [ -f "$resource_target" ] && [ ! -L "$resource_target" ] ||
+      codex_env_die "managed target changed after backup"
+    current_digest=$(codex_env_sha256_file "$resource_target") ||
+      codex_env_die "unable to recheck managed target"
+    [ "sha256:$current_digest" = "$observed_digest" ] ||
+      codex_env_die "managed target changed after backup"
+  elif [ -e "$resource_target" ] || [ -L "$resource_target" ]; then
+    codex_env_die "managed target appeared after backup"
+  fi
+done <"$RESOURCE_ROWS"
+
+write_run_state applying "" ||
+  codex_env_die "unable to record applying run state"
+while IFS='	' read -r \
+  resource_id \
+  resource_path \
+  resource_action \
+  desired_digest \
+  observed_exists \
+  observed_digest; do
+  rendered_file="$APPLY_TMP/rendered-$resource_id"
+  if ! codex_env_atomic_install "$rendered_file" "$resource_path"; then
+    resource_target=$(codex_env_target_absolute "$resource_path") || :
+    if [ -n "${resource_target:-}" ] &&
+      [ -f "$resource_target" ] &&
+      [ ! -L "$resource_target" ]; then
+      current_digest=$(codex_env_sha256_file "$resource_target") || :
+      if [ "sha256:${current_digest:-}" = "$desired_digest" ]; then
+        printf '%s\n' "$resource_id" >>"$APPLIED_IDS"
+        APPLY_WRITES_STARTED=true
+      fi
+    fi
+    codex_env_die "atomic managed target install failed"
+  fi
+  printf '%s\n' "$resource_id" >>"$APPLIED_IDS" ||
+    codex_env_die "unable to record applied resource"
+  APPLY_WRITES_STARTED=true
+  resource_target=$(codex_env_target_absolute "$resource_path") ||
+    codex_env_die "invalid managed target path"
+  current_digest=$(codex_env_sha256_file "$resource_target") ||
+    codex_env_die "unable to verify applied target"
+  [ "sha256:$current_digest" = "$desired_digest" ] ||
+    codex_env_die "applied target verification failed"
+done <"$RESOURCE_ROWS"
+
+write_run_state verifying "" ||
+  codex_env_die "unable to record verification state"
+DOCTOR_BIN=${CODEX_ENV_DOCTOR_BIN:-"$ROOT/scripts/doctor"}
+[ -x "$DOCTOR_BIN" ] || codex_env_die "post-apply doctor is not executable"
+"$DOCTOR_BIN" ||
+  codex_env_die "post-apply doctor failed"
+
+write_run_state succeeded "" ||
+  codex_env_die "unable to record successful run state"
+STATE_METADATA_TMP="$APPLY_TMP/state-metadata.json"
+STATE_SCHEMA_VERSION=$(
+  jq -r '.state_schema.current' "$ROOT/manifests/compatibility.json"
+) || codex_env_die "unable to read state compatibility"
+jq -n \
+  --arg schema "../schemas/state-metadata.schema.json" \
+  --argjson state_schema_version "$STATE_SCHEMA_VERSION" \
+  --arg created_by_version "$VERSION" \
+  --arg updated_at "$(timestamp)" \
+  '{
+    "$schema": $schema,
+    schema_version: 1,
+    state_schema_version: $state_schema_version,
+    created_by_version: $created_by_version,
+    updated_at: $updated_at
+  }' >"$STATE_METADATA_TMP" ||
+  codex_env_die "unable to construct state metadata"
+codex_env_atomic_json_write \
+  "$STATE_METADATA_TMP" "$STATE_DIR/state-metadata.json" ||
+  codex_env_die "unable to record state compatibility metadata"
+
+LAST_SUCCESS_TMP="$APPLY_TMP/last-success.json"
+jq -n \
+  --arg schema "../schemas/last-success.schema.json" \
+  --arg run_id "$RUN_ID" \
+  --arg plan_digest "$PLAN_DIGEST" \
+  --arg backup_manifest "$BACKUP_REFERENCE" \
+  --arg completed_at "$(timestamp)" \
+  '{
+    "$schema": $schema,
+    schema_version: 1,
+    run_id: $run_id,
+    plan_digest: $plan_digest,
+    backup_manifest: $backup_manifest,
+    completed_at: $completed_at
+  }' >"$LAST_SUCCESS_TMP" ||
+  codex_env_die "unable to construct last-success state"
+codex_env_atomic_json_write "$LAST_SUCCESS_TMP" "$STATE_DIR/last-success.json" ||
+  codex_env_die "unable to record last-success state"
+
+APPLY_COMMITTED=true
+printf 'APPLIED run=%s plan=%s resources=%s\n' \
+  "$RUN_ID" "$PLAN_DIGEST" "$(wc -l <"$APPLIED_IDS" | tr -d ' ')"

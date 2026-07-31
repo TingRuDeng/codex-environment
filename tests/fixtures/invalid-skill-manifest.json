@@ -1,0 +1,32 @@
+{
+  "$schema": "../../schemas/skill-manifest.schema.json",
+  "schema_version": 1,
+  "mode": "audit",
+  "unmanaged_policy": "report",
+  "ownership_policy": "explicit",
+  "digest_algorithm": "sha256",
+  "entries": [
+    {
+      "id": "invalid-target",
+      "install_target": "somewhere-else",
+      "ownership": "managed",
+      "desired": {
+        "source": {
+          "type": "git",
+          "locator": "https://example.invalid/skill.git"
+        },
+        "ref": "0123456789abcdef",
+        "version": "1.0.0",
+        "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "license": "MIT"
+      },
+      "provenance": {
+        "resolved_ref": "0123456789abcdef",
+        "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "license": "MIT",
+        "verified_at": "2026-01-01T00:00:00Z",
+        "status": "verified"
+      }
+    }
+  ]
+}

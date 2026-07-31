@@ -1,0 +1,26 @@
+!.gitignore
+.DS_Store
+.env
+.env.*
+!.env.example
+.local/
+# Local opt-in marker for the user's Stop hook.
+.codex/stop-validation
+artifacts/
+dist/
+state/
+auth.json
+credentials/
+secrets/
+*.pem
+*.key
+*.p12
+*.sqlite
+*.sqlite3
+*.jsonl
+*.actual.json
+plan.json
+*.plan.json
+*.local.json
+*.observed.json
+*.bak

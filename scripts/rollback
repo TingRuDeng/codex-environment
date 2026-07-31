@@ -1,0 +1,172 @@
+#!/bin/sh
+set -eu
+
+CODEX_ENV_SCRIPT_DIR=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd)
+export CODEX_ENV_SCRIPT_DIR
+. "$CODEX_ENV_SCRIPT_DIR/lib/common.sh"
+. "$CODEX_ENV_SCRIPT_DIR/lib/transaction.sh"
+
+ROOT=$(codex_env_repo_root)
+RUN_ID=
+APPROVED_DIGEST=
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --run)
+      [ "$#" -ge 2 ] || codex_env_die "--run requires an id"
+      RUN_ID=$2
+      shift 2
+      ;;
+    --approve)
+      [ "$#" -ge 2 ] || codex_env_die "--approve requires a plan digest"
+      APPROVED_DIGEST=$2
+      shift 2
+      ;;
+    *)
+      codex_env_die "usage: scripts/rollback --run RUN_ID --approve sha256:DIGEST"
+      ;;
+  esac
+done
+
+[ -n "$RUN_ID" ] || codex_env_die "--run is required"
+[ -n "$APPROVED_DIGEST" ] || codex_env_die "--approve is required"
+printf '%s\n' "$RUN_ID" |
+  grep -E '^[0-9]{8}T[0-9]{6}Z-[0-9]+-[0-9a-f]{12}$' >/dev/null 2>&1 ||
+  codex_env_die "run id is invalid"
+codex_env_valid_digest "$APPROVED_DIGEST" ||
+  codex_env_die "approved digest is invalid"
+codex_env_use_jq || codex_env_die "jq is required to rollback a run"
+
+umask 077
+STATE_DIR=$(codex_env_state_dir)
+[ -d "$STATE_DIR" ] && [ ! -L "$STATE_DIR" ] ||
+  codex_env_die "state directory does not exist or is unsafe"
+LOCK_DIR="$STATE_DIR/lock"
+LOCK_HELD=false
+ROLLBACK_TMP=$(mktemp -d "${TMPDIR:-/tmp}/codex-environment-rollback.XXXXXX")
+
+cleanup() {
+  codex_env_cleanup_status=$?
+  trap - 0 HUP INT TERM
+  if [ "$LOCK_HELD" = true ]; then
+    rm -f "$LOCK_DIR/owner.json"
+    rmdir "$LOCK_DIR" >/dev/null 2>&1 || :
+  fi
+  rm -rf "$ROLLBACK_TMP"
+  exit "$codex_env_cleanup_status"
+}
+
+trap cleanup 0
+trap 'exit 130' HUP INT TERM
+
+if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+  codex_env_die "another apply or rollback holds the exclusive state lock"
+fi
+chmod 700 "$LOCK_DIR" || codex_env_die "unable to secure state lock"
+LOCK_HELD=true
+
+RUN_STATE="$STATE_DIR/runs/$RUN_ID/state.json"
+BACKUP_MANIFEST="$STATE_DIR/backups/$RUN_ID/manifest.json"
+codex_env_assert_safe_state_file "$RUN_STATE" ||
+  codex_env_die "run state path is missing or unsafe"
+codex_env_assert_safe_state_file "$BACKUP_MANIFEST" ||
+  codex_env_die "backup manifest path is missing or unsafe"
+[ -f "$RUN_STATE" ] && [ ! -L "$RUN_STATE" ] ||
+  codex_env_die "run state is unavailable"
+codex_env_backup_manifest_valid "$BACKUP_MANIFEST" true ||
+  codex_env_die "backup manifest is invalid or corrupted"
+
+PLAN_DIGEST=$(jq -r '.plan_digest' "$BACKUP_MANIFEST")
+[ "$PLAN_DIGEST" = "$APPROVED_DIGEST" ] ||
+  codex_env_die "approval does not match the run plan digest"
+jq -e \
+  --arg run_id "$RUN_ID" \
+  --arg plan_digest "$PLAN_DIGEST" '
+    .schema_version == 1 and
+    .run_id == $run_id and
+    .plan_digest == $plan_digest and
+    (.status == "succeeded" or .status == "rollback_failed") and
+    (.backup_manifest | type == "string") and
+    (.updated_at | type == "string") and
+    (.error == null or (.error | type == "string"))
+  ' "$RUN_STATE" >/dev/null ||
+  codex_env_die "only a successful or retryable failed rollback may be restored"
+
+RESOURCE_ROWS="$ROLLBACK_TMP/resources.tsv"
+jq -r '.resources[] | [.id, .path] | @tsv' \
+  "$BACKUP_MANIFEST" >"$RESOURCE_ROWS" ||
+  codex_env_die "unable to enumerate rollback resources"
+while IFS='	' read -r resource_id resource_path; do
+  jq -e \
+    --arg id "$resource_id" \
+    --arg path "$resource_path" '
+      any(
+        .portable_policy.targets[];
+        .id == $id and
+        .path == $path and
+        .ownership == "managed"
+      )
+    ' "$ROOT/manifests/environment.json" >/dev/null ||
+    codex_env_die "rollback resource is no longer an exact managed target"
+  codex_env_assert_safe_target "$resource_path" ||
+    codex_env_die "rollback target is unsafe"
+done <"$RESOURCE_ROWS"
+
+timestamp() {
+  date -u '+%Y-%m-%dT%H:%M:%SZ'
+}
+
+write_run_state() {
+  codex_env_run_status=$1
+  codex_env_run_error=$2
+  codex_env_run_tmp="$ROLLBACK_TMP/run-state.json"
+  jq \
+    --arg status "$codex_env_run_status" \
+    --arg updated_at "$(timestamp)" \
+    --arg error "$codex_env_run_error" '
+      .status = $status |
+      .updated_at = $updated_at |
+      .error = (if $error == "" then null else $error end)
+    ' "$RUN_STATE" >"$codex_env_run_tmp" || return 1
+  codex_env_atomic_json_write "$codex_env_run_tmp" "$RUN_STATE"
+}
+
+LOCK_OWNER="$ROLLBACK_TMP/lock-owner.json"
+jq -n \
+  --arg run_id "$RUN_ID" \
+  --arg plan_digest "$PLAN_DIGEST" \
+  --argjson pid "$$" \
+  --arg acquired_at "$(timestamp)" \
+  '{
+    operation: "rollback",
+    run_id: $run_id,
+    plan_digest: $plan_digest,
+    pid: $pid,
+    acquired_at: $acquired_at
+  }' >"$LOCK_OWNER" ||
+  codex_env_die "unable to create rollback lock metadata"
+codex_env_atomic_json_write "$LOCK_OWNER" "$LOCK_DIR/owner.json" ||
+  codex_env_die "unable to record rollback lock metadata"
+
+write_run_state rolling_back "" ||
+  codex_env_die "unable to record rolling-back state"
+if ! codex_env_restore_manifest "$BACKUP_MANIFEST" true; then
+  write_run_state rollback_failed \
+    "rollback denied because a target drifted or restoration failed" \
+    >/dev/null 2>&1 || :
+  codex_env_die "rollback failed closed; current target data was not intentionally overwritten"
+fi
+write_run_state rolled_back "" ||
+  codex_env_die "targets were restored but rolled-back state could not be recorded"
+
+LAST_SUCCESS="$STATE_DIR/last-success.json"
+if [ -f "$LAST_SUCCESS" ] && [ ! -L "$LAST_SUCCESS" ] &&
+  jq -e --arg run_id "$RUN_ID" '.run_id == $run_id' \
+    "$LAST_SUCCESS" >/dev/null 2>&1; then
+  codex_env_assert_safe_state_file "$LAST_SUCCESS" ||
+    codex_env_die "last-success path is unsafe"
+  rm -f "$LAST_SUCCESS" ||
+    codex_env_die "rollback completed but last-success could not be cleared"
+fi
+
+printf 'ROLLED_BACK run=%s plan=%s\n' "$RUN_ID" "$PLAN_DIGEST"

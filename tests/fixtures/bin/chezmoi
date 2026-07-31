@@ -1,0 +1,106 @@
+#!/bin/sh
+set -eu
+
+SOURCE=
+OVERRIDE_DATA=
+OVERRIDE_SEEN=false
+COMMAND=
+TARGET=
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --source)
+      [ "$#" -ge 2 ] || {
+        printf '%s\n' 'fixture --source requires a value' >&2
+        exit 2
+      }
+      SOURCE=$2
+      shift 2
+      ;;
+    --override-data)
+      [ "$#" -ge 2 ] || {
+        printf '%s\n' 'fixture --override-data requires a value' >&2
+        exit 2
+      }
+      OVERRIDE_DATA=$2
+      OVERRIDE_SEEN=true
+      shift 2
+      ;;
+    cat | ignored | managed)
+      [ -z "$COMMAND" ] || {
+        printf '%s\n' 'fixture accepts exactly one command' >&2
+        exit 2
+      }
+      COMMAND=$1
+      shift
+      if [ "$COMMAND" = cat ]; then
+        [ "$#" -eq 1 ] || {
+          printf '%s\n' 'fixture cat requires exactly one target' >&2
+          exit 2
+        }
+        TARGET=$1
+        shift
+      elif [ "$#" -ne 0 ]; then
+        printf '%s\n' 'fixture command received unexpected arguments' >&2
+        exit 2
+      fi
+      ;;
+    --version)
+      [ "$#" -eq 1 ] || {
+        printf '%s\n' 'fixture --version received unexpected arguments' >&2
+        exit 2
+      }
+      printf 'chezmoi fixture 0.0.0\n'
+      exit 0
+      ;;
+    *)
+      printf 'unsupported fixture argument: %s\n' "$1" >&2
+      exit 2
+      ;;
+  esac
+done
+
+[ -n "$SOURCE" ] && [ -d "$SOURCE" ] || {
+  printf '%s\n' 'fixture requires an existing --source directory' >&2
+  exit 2
+}
+
+case "$COMMAND" in
+  ignored | managed)
+    [ "$OVERRIDE_SEEN" = false ] || {
+      printf '%s\n' 'fixture ignored/managed does not accept override data' >&2
+      exit 2
+    }
+    exit 0
+    ;;
+  cat)
+    [ "$OVERRIDE_SEEN" = true ] || {
+      printf '%s\n' 'fixture cat requires override data' >&2
+      exit 2
+    }
+    printf '%s\n' "$OVERRIDE_DATA" | jq -e '
+      .codexEnvironment.enableCodexPolicy == true and
+      (.codexEnvironment.profile | type == "string" and length > 0)
+    ' >/dev/null || {
+      printf '%s\n' 'fixture received invalid override data' >&2
+      exit 2
+    }
+    case "$TARGET" in
+      */.codex/agents/default.toml)
+        exec sed '/{{/d' "$SOURCE/dot_codex/agents/default.toml.tmpl"
+        ;;
+      */.codex/AGENTS.md)
+        exec sed 's/{{ .codexEnvironment.profile }}/fixture/g' \
+          "$SOURCE/dot_codex/AGENTS.md.tmpl"
+        ;;
+      *)
+        printf 'unsupported fixture target: %s\n' "$TARGET" >&2
+        exit 2
+        ;;
+    esac
+    ;;
+  *)
+    printf 'unsupported fixture command\n' >&2
+    exit 2
+    ;;
+esac

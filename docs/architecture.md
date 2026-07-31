@@ -1,0 +1,215 @@
+# 通用化架构
+
+## 产品定位
+
+`codex-environment` 是面向 macOS 的环境契约与安全协调层：
+
+```text
+Public Tool
+  + User-owned Desired Profile
+  + Local Observed State
+  + External Secrets
+```
+
+它不是公开 dotfiles、开发工作站操作系统、任务平台或 AI 工作流编排器。核心能力不依赖 ChatGPT Pro、Deep Research、浏览器登录态或其他在线服务。
+
+## 目标与保证级别
+
+目标是在新 macOS 主机或既有 Codex 环境中，以可审查、可重复执行、默认不破坏现有状态的方式发现和重建基础工作环境。
+
+系统追求“声明级可复现”，不声称逐字节复现：
+
+- macOS 与系统设置；
+- Homebrew bottle 或精确版本；
+- 在线模型和插件服务；
+- Codex 会话、记忆、缓存与运行数据库；
+- 浏览器、账号和项目 trust 状态。
+
+## 组件决策
+
+1. Git 保存公开工具、环境契约、schema、默认模板、测试和 ADR。
+2. chezmoi 只渲染经过 ownership 与 profile 共同授权的 portable policy。
+3. Homebrew Bundle 只表达依赖集合和满足性检查。
+4. Skill manifest 分开记录 desired source 与 provenance evidence。
+5. POSIX shell 命令层实现发现、计划、受控协调、兼容检查和发布门禁。
+6. 用户 profile、observed state 与 secrets 不属于公开仓库。
+7. 外部研究只通过版本化 contract 和脱敏模板交换证据，不进入运行时。
+
+项目不引入 Terraform/OpenTofu、OPA、Argo CD、Kubernetes controller、Ansible、Nix 或自研模板语言，只吸收它们已经验证的工程契约。
+
+## 五个稳定契约
+
+### Plan Contract
+
+每次 mutation 必须绑定输入、渲染结果和本机观察都未过期的 plan digest。执行器拿锁后必须重建计划；digest 不同即拒绝。
+
+### Ownership Contract
+
+- `managed`：用户显式选择；既有文件还必须逐项 adopt。
+- `merged`：必须经过保留用户内容的语义合并。
+- `imported`：只记录证据，不自动转移所有权。
+- `ignored`：只观察或完全忽略，绝不写入。
+
+没有 ownership 就不得覆盖。
+
+### Condition Contract
+
+对账结果统一使用 `Ready`、`Drifted`、`Conflict`、`Missing` 和 `Blocked`。Condition 描述事实，不暗示工具已修复。
+
+### Provenance Contract
+
+受管 Skill 声明 source、ref、version、digest 和 license；实际证据保留 resolved ref、实际 digest、实际 license、验证时间和 `verified/unknown/conflict` 状态。未知与冲突不得被默认值掩盖。
+
+### Explain Contract
+
+每个计划资源都说明 `what`、`why`、`risk` 和 `remediation`。
+
+## 状态分层
+
+### 公开工具仓库
+
+允许进入 Git：
+
+- CLI、脚本、测试和 fixture；
+- schema、contract、迁移 registry 与安全默认 profile；
+- portable policy 模板；
+- CI、发布配置和 ADR。
+
+### 用户 desired profile
+
+个人机器选择、Skill 认领和策略覆盖应位于 XDG config、私有仓库或其他用户控制的位置。升级公开工具不要求 fork 核心源码。
+
+### 本机 observed state
+
+受控写入后，本机状态位于：
+
+```text
+${XDG_STATE_HOME:-$HOME/.local/state}/codex-environment/
+```
+
+内部包含：
+
+```text
+state-metadata.json
+last-success.json
+runs/<run-id>/state.json
+backups/<run-id>/manifest.json
+backups/<run-id>/files/<resource-id>
+lock/owner.json                 # 只在运行期间存在
+```
+
+公开输出只使用 `xdg:codex-environment`。state 不进入 Git。
+
+### Secrets 与 runtime
+
+认证文件、Token、Cookie、私钥和密码永不进入仓库。日志、session、缓存、socket、数据库、记忆、worktree、浏览器状态和插件缓存也不由本项目迁移。
+
+## 当前资源边界
+
+### `~/.codex/AGENTS.md`
+
+ownership 为 `merged`。现有 chezmoi 文件只是候选 source；在语义合并和 source map 未实现前，即使 profile 启用也必须报告 `Blocked`。
+
+### `~/.codex/agents/default.toml`
+
+ownership 为 `managed`，是 v1.0 唯一可写的内置目标。缺失文件可在明确计划后创建；既有普通文件必须逐项 `--adopt`。符号链接与非普通文件始终拒绝。
+
+### `~/.codex/config.toml`
+
+ownership 为 `ignored`。它混合稳定偏好、机器绝对路径、项目 trust、插件/MCP 状态和 Codex 动态字段。只有出现官方分层配置，或经过 schema 与 round-trip 验证的 merge 策略后，才重新评估。
+
+## Desired、observed 与 plan
+
+```text
+desired inputs + local observation + rendered result
+                         |
+                         v
+                 explainable plan
+```
+
+- desired 回答“需要什么”；
+- observed 回答“这台机器现在有什么”；
+- plan 回答“差异是什么、为何能改或必须拒绝”。
+
+它们不能压缩成一个同时代表愿望与现实的伪锁文件。
+
+## 受控事务
+
+v1.0 的 target mutation 顺序：
+
+```text
+validate contract and approved plan
+  -> inspect state compatibility
+  -> acquire exclusive XDG lock
+  -> reconstruct plan and deny stale input
+  -> render selected managed targets
+  -> verify observations again
+  -> persist checksummed backup manifest
+  -> atomic same-directory replace
+  -> verify applied digest
+  -> run post-apply Doctor
+  -> record state metadata and last-success
+```
+
+失败时只回滚已经由本次 run 写入、且当前 digest 仍等于 applied digest 的 managed 目标。手工 rollback 也要求原 plan digest 和未漂移目标，因此不会覆盖 apply 后的用户编辑。
+
+POSIX shell 事务不是文件系统级 ACID。它不能消除恶意同用户进程在路径检查与 rename 之间制造的竞争，也不能让多个文件同时提交。独占工具锁、重复检查、原子单文件替换、run journal 和不可变备份用于缩小并暴露这一风险；当前写集合仅有一个内置 managed 目标。
+
+回滚允许从 `rollback_failed` 重试，并把已经恢复到 pre-digest/pre-mode 的资源视为幂等完成。工具不会自动清除进程崩溃后遗留的 lock；`owner.json` 记录 PID、run 和时间，必须人工确认进程已退出后再处置。
+
+## 版本、更新与迁移
+
+版本有三个独立轴：
+
+- tool/contract version：语义化版本，当前 `1.0.0`；
+- JSON document `schema_version`：某一文档结构的版本；
+- local `state_schema_version`：本机状态布局，当前为 1。
+
+`manifests/compatibility.json` 声明某个 release 可读取的 state 范围。`migrations/registry.json` 只登记真实存在、带 digest 的迁移。v1.0 沿用 state schema 1，因此不制造无意义的 `1 -> 2` 迁移。
+
+`update --check` 只比较显式本地候选；不联网、不 `git pull`、不切分支、不替换 checkout。`migrate --check` 只读取本机状态；未知、损坏、符号链接或更高 schema 均 fail closed。
+
+## 发布
+
+`vX.Y.Z` tag 必须与 `VERSION`、environment contract、compatibility manifest
+和 research contract 一致，并指向干净的当前 HEAD。发布门禁执行 shell/JSON
+检查、测试和 Doctor，然后从 tag tree 生成：
+
+- `codex-environment-X.Y.Z.tar.gz`
+- `SHA256SUMS`
+
+GitHub workflow 使用固定 commit SHA 的官方 checkout action，并只在 tag 触发后把已验证资产发布。纯 shell/JSON 源码版暂不声称提供二进制 SBOM、artifact attestation 或签名；若未来出现编译产物或不可忽略的供应链依赖，再通过 ADR 引入。
+
+## 演进历史
+
+- v0.1：Safe Observer，建立 plan/ownership/condition/provenance/explain 契约。
+- v0.2：Controlled Reconciler，开放 managed-only apply、backup 和 rollback。
+- v1.0：稳定公共契约、state 兼容检查、只读 update 检查和可验证发布工程。
+
+## 项目级工具策略
+
+mise、direnv、Repomix、pre-commit/Lefthook 和 just/Task 都不是核心运行时。它们只能作为可选检测、证据打包或仓库局部开发工具，不能形成第二套环境真相。
+
+项目上下文继续由 `AGENTS.md` 层级和既有 project-context-bootstrap 管理。
+
+## 可选外部证据边界
+
+`manifests/research.json` 定义 provider-neutral 的证据交换边界，ChatGPT Deep
+Research 是当前参考实现。只有外部证据缺口同时需要多步骤和多来源时才显式
+使用；快速事实查询使用 Search，本地代码与运行态不向外部路由。
+
+研究请求必须脱敏，输出必须带引用、时效、矛盾证据和限制，并保持
+`advisory-only`。架构取舍可以再交给可选的需求/架构顾问；实际决定进入 ADR，
+实现和验证仍由 Codex 与维护者在本地完成。研究输出不得直接驱动 profile、
+plan、apply、Git、迁移或发布。详见 `docs/research.md` 和 ADR-0004。
+
+## 重新评估触发条件
+
+- 需要管理约二十台以上 Mac 或企业 fleet；
+- OS 级复现成为核心目标；
+- 合规规则使内置 explain policy 不可维护；
+- 多语言 runtime 复现成为产品主要职责；
+- POSIX shell 无法安全表达新的多资源事务或真实迁移；
+- Codex 提供稳定的分层配置或 config merge 接口。
+
+关键架构决定记录在 `docs/adr/`。

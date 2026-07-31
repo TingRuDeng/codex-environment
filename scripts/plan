@@ -1,0 +1,562 @@
+#!/bin/sh
+set -eu
+
+CODEX_ENV_SCRIPT_DIR=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd)
+export CODEX_ENV_SCRIPT_DIR
+. "$CODEX_ENV_SCRIPT_DIR/lib/common.sh"
+
+ROOT=$(codex_env_repo_root)
+PROFILE="$ROOT/profiles/default.json"
+OUTPUT_FORMAT=human
+INTENT=plan
+FOR_APPLY=false
+ADOPT_IDS=
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --json)
+      OUTPUT_FORMAT=json
+      shift
+      ;;
+    --profile)
+      [ "$#" -ge 2 ] || codex_env_die "--profile requires a path"
+      PROFILE=$2
+      shift 2
+      ;;
+    --intent)
+      [ "$#" -ge 2 ] || codex_env_die "--intent requires a value"
+      INTENT=$2
+      shift 2
+      ;;
+    --for-apply)
+      FOR_APPLY=true
+      shift
+      ;;
+    --adopt)
+      [ "$#" -ge 2 ] || codex_env_die "--adopt requires a resource id"
+      ADOPT_IDS="$ADOPT_IDS $2"
+      shift 2
+      ;;
+    *)
+      codex_env_die "usage: scripts/plan [--json] [--profile PATH] [--intent init|import|plan] [--for-apply] [--adopt ID]"
+      ;;
+  esac
+done
+
+case "$INTENT" in
+  init | import | plan)
+    ;;
+  *)
+    codex_env_die "intent must be init, import, or plan"
+    ;;
+esac
+
+codex_env_use_jq || codex_env_die "jq is required to create a plan"
+codex_env_json_lint "$PROFILE" || codex_env_die "invalid profile JSON"
+codex_env_json_lint "$ROOT/manifests/environment.json" ||
+  codex_env_die "invalid environment manifest JSON"
+codex_env_json_lint "$ROOT/manifests/skills.json" ||
+  codex_env_die "invalid skill manifest JSON"
+
+jq -e '
+  .schema_version == 1 and
+  (.name | type == "string" and test("^[A-Za-z0-9._-]+$")) and
+  (.codex_policy_enabled | type == "boolean") and
+  (.portable_policy_targets | type == "array") and
+  ((.portable_policy_targets | unique | length) ==
+    (.portable_policy_targets | length)) and
+  all(.portable_policy_targets[];
+    type == "string" and test("^[a-z0-9][a-z0-9-]*$")
+  ) and
+  (.homebrew_bundle_enabled | type == "boolean") and
+  (.skills_mode == "audit" or .skills_mode == "enforce") and
+  .observed_state.kind == "xdg" and
+  .observed_state.relative_path == "codex-environment" and
+  .observed_state.reference == "xdg:codex-environment"
+' "$PROFILE" >/dev/null ||
+  codex_env_die "profile does not satisfy the profile contract"
+
+jq -e '
+  .schema_version == 1 and
+  (.contract_version | type == "string" and
+    test("^[0-9]+\\.[0-9]+\\.[0-9]+$")) and
+  .lifecycle.mode == "controlled-reconciler" and
+  .lifecycle.mutations_enabled == true and
+  (.portable_policy.targets | type == "array" and length > 0) and
+  (([.portable_policy.targets[].id] | unique | length) ==
+    (.portable_policy.targets | length)) and
+  all(.portable_policy.targets[];
+    (.id | type == "string" and test("^[a-z0-9][a-z0-9-]*$")) and
+    (.path | type == "string" and test("^~/\\.codex/")) and
+    (.source | type == "string" and
+      test("^[A-Za-z0-9._/-]+$") and
+      (contains("..") | not)) and
+    (.ownership == "managed" or .ownership == "merged" or
+      .ownership == "imported" or .ownership == "ignored") and
+    .activation == "opt-in" and
+    .materializer == "chezmoi"
+  ) and
+  (.local_only | type == "array" and length > 0) and
+  all(.local_only[];
+    (.id | type == "string" and test("^[a-z0-9][a-z0-9-]*$")) and
+    (.path | type == "string" and test("^~/\\.codex/")) and
+    .ownership == "ignored" and
+    (.reason | type == "string" and test("^[^\\t\\r\\n]+$"))
+  )
+' "$ROOT/manifests/environment.json" >/dev/null ||
+  codex_env_die "environment manifest does not satisfy the apply contract"
+
+PROFILE_SCHEMA=$(jq -r '.schema_version' "$PROFILE")
+PROFILE_NAME=$(jq -r '.name' "$PROFILE")
+POLICY_ENABLED=$(jq -r '.codex_policy_enabled' "$PROFILE")
+BREW_ENABLED=$(jq -r '.homebrew_bundle_enabled' "$PROFILE")
+SKILLS_MODE=$(jq -r '.skills_mode' "$PROFILE")
+STATE_REFERENCE=$(jq -r '.observed_state.reference' "$PROFILE")
+PROFILE_TARGET_COUNT=$(jq '.portable_policy_targets | length' "$PROFILE")
+MANIFEST_SKILLS_MODE=$(jq -r '.mode' "$ROOT/manifests/skills.json")
+CONTRACT_VERSION=$(jq -r '.contract_version' "$ROOT/manifests/environment.json")
+
+[ "$PROFILE_SCHEMA" = 1 ] ||
+  codex_env_die "profile does not satisfy the profile schema"
+[ -n "$PROFILE_NAME" ] ||
+  codex_env_die "profile is missing name"
+case "$POLICY_ENABLED" in
+  true | false)
+    ;;
+  *)
+    codex_env_die "profile codex_policy_enabled must be boolean"
+    ;;
+esac
+case "$BREW_ENABLED" in
+  true | false)
+    ;;
+  *)
+    codex_env_die "profile homebrew_bundle_enabled must be boolean"
+    ;;
+esac
+case "$SKILLS_MODE" in
+  audit | enforce)
+    ;;
+  *)
+    codex_env_die "profile skills_mode must be audit or enforce"
+    ;;
+esac
+[ "$SKILLS_MODE" = "$MANIFEST_SKILLS_MODE" ] ||
+  codex_env_die "profile skills_mode does not match the skill manifest"
+[ "$STATE_REFERENCE" = "$(codex_env_state_reference)" ] ||
+  codex_env_die "profile observed state reference is invalid"
+jq -e '.portable_policy_targets | type == "array"' "$PROFILE" >/dev/null ||
+  codex_env_die "profile portable_policy_targets must be an array"
+
+SELECTED_IDS=$(jq -r '.portable_policy_targets[]' "$PROFILE")
+for selected_id in $SELECTED_IDS; do
+  jq -e --arg id "$selected_id" \
+    'any(.portable_policy.targets[]; .id == $id)' \
+    "$ROOT/manifests/environment.json" >/dev/null ||
+    codex_env_die "profile selects an unknown portable policy target"
+done
+
+if [ "$POLICY_ENABLED" = false ] && [ "$PROFILE_TARGET_COUNT" -gt 0 ]; then
+  codex_env_die "disabled Codex policy may not select portable targets"
+fi
+
+is_selected() {
+  printf '%s\n' "$SELECTED_IDS" | grep -F -x "$1" >/dev/null 2>&1
+}
+
+is_adopted() {
+  case " $ADOPT_IDS " in
+    *" $1 "*)
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+for adopt_id in $ADOPT_IDS; do
+  is_selected "$adopt_id" ||
+    codex_env_die "--adopt may only name a selected portable policy target"
+  jq -e --arg id "$adopt_id" '
+    any(
+      .portable_policy.targets[];
+      .id == $id and .ownership == "managed"
+    )
+  ' "$ROOT/manifests/environment.json" >/dev/null ||
+    codex_env_die "--adopt may only be used with managed targets"
+done
+
+PLAN_MODE=read-only
+if [ "$FOR_APPLY" = true ]; then
+  PLAN_MODE=apply
+fi
+
+PLAN_TMP=$(mktemp -d "${TMPDIR:-/tmp}/codex-environment-plan.XXXXXX")
+trap 'rm -rf "$PLAN_TMP"' 0 HUP INT TERM
+INPUTS_RAW="$PLAN_TMP/inputs.raw"
+INPUTS_FILE="$PLAN_TMP/inputs.tsv"
+INPUTS_JSON="$PLAN_TMP/inputs.json"
+TARGETS_TSV="$PLAN_TMP/targets.tsv"
+LOCAL_ONLY_TSV="$PLAN_TMP/local-only.tsv"
+RESOURCES_NDJSON="$PLAN_TMP/resources.ndjson"
+RESOURCES_JSON="$PLAN_TMP/resources.json"
+BASE_PLAN="$PLAN_TMP/base-plan.json"
+CANONICAL_PLAN="$PLAN_TMP/canonical-plan.json"
+FINAL_PLAN="$PLAN_TMP/plan.json"
+: >"$INPUTS_RAW"
+: >"$RESOURCES_NDJSON"
+
+record_input() {
+  input_label=$1
+  input_file=$2
+  [ -f "$input_file" ] || codex_env_die "missing plan input: $input_label"
+  input_digest=$(codex_env_sha256_file "$input_file") ||
+    codex_env_die "shasum or sha256sum is required to create a plan"
+  printf '%s\t%s\n' "$input_label" "$input_digest" >>"$INPUTS_RAW"
+}
+
+case "$PROFILE" in
+  "$ROOT"/*)
+    PROFILE_LABEL=${PROFILE#"$ROOT/"}
+    ;;
+  *)
+    PROFILE_LABEL=external-profile.json
+    ;;
+esac
+
+record_input VERSION "$ROOT/VERSION"
+record_input Brewfile "$ROOT/Brewfile"
+record_input manifests/environment.json "$ROOT/manifests/environment.json"
+record_input manifests/skills.json "$ROOT/manifests/skills.json"
+record_input "$PROFILE_LABEL" "$PROFILE"
+record_input chezmoi/.chezmoidata.json "$ROOT/chezmoi/.chezmoidata.json"
+record_input chezmoi/.chezmoiignore "$ROOT/chezmoi/.chezmoiignore"
+
+jq -r '
+  .portable_policy.targets[] |
+  [.id, .path, .source, .ownership, .management_strategy] |
+  @tsv
+' "$ROOT/manifests/environment.json" >"$TARGETS_TSV"
+
+while IFS='	' read -r \
+  target_id target_path source_relative ownership strategy; do
+  case "$source_relative" in
+    *..*)
+      codex_env_die "portable source path may not contain .."
+      ;;
+  esac
+  source_file="$ROOT/chezmoi/$source_relative"
+  record_input "chezmoi/$source_relative" "$source_file"
+done <"$TARGETS_TSV"
+
+LC_ALL=C sort -u "$INPUTS_RAW" >"$INPUTS_FILE"
+INPUT_DIGEST_VALUE=$(codex_env_sha256_file "$INPUTS_FILE") ||
+  codex_env_die "unable to digest plan inputs"
+INPUT_DIGEST="sha256:$INPUT_DIGEST_VALUE"
+jq -Rn '
+  [
+    inputs |
+    split("\t") |
+    {
+      path: .[0],
+      digest: ("sha256:" + .[1])
+    }
+  ]
+' <"$INPUTS_FILE" >"$INPUTS_JSON"
+
+jq -r '
+  .portable_policy.targets[] |
+  [.id, .path, .source, .ownership, .management_strategy] |
+  @tsv
+' "$ROOT/manifests/environment.json" >"$TARGETS_TSV"
+
+while IFS='	' read -r \
+  target_id target_path source_relative ownership strategy; do
+    case "$target_path" in
+      "~/"*)
+        target_absolute="$HOME/${target_path#\~/}"
+        ;;
+      *)
+        codex_env_die "portable target must use a ~/ path"
+        ;;
+    esac
+
+    source_file="$ROOT/chezmoi/$source_relative"
+    desired_digest_value=$(codex_env_sha256_file "$source_file") ||
+      codex_env_die "unable to digest portable source"
+    desired_digest="sha256:$desired_digest_value"
+    target_selected=false
+    if is_selected "$target_id"; then
+      target_selected=true
+    fi
+    if [ "$FOR_APPLY" = true ] &&
+      [ "$target_selected" = true ] &&
+      [ "$ownership" = managed ]; then
+      rendered_file="$PLAN_TMP/rendered-$target_id"
+      if ! codex_env_render_target \
+        "$ROOT/chezmoi" "$PROFILE_NAME" "$target_absolute" "$rendered_file"; then
+        codex_env_die "chezmoi is required to render selected managed targets"
+      fi
+      desired_digest_value=$(codex_env_sha256_file "$rendered_file") ||
+        codex_env_die "unable to digest rendered target"
+      desired_digest="sha256:$desired_digest_value"
+    fi
+    observed_exists=false
+    observed_digest=
+    observed_unsafe=false
+    if [ -L "$target_absolute" ] ||
+      { [ -e "$target_absolute" ] && [ ! -f "$target_absolute" ]; }; then
+      observed_exists=true
+      observed_unsafe=true
+    elif [ -f "$target_absolute" ]; then
+      observed_exists=true
+      observed_digest_value=$(codex_env_sha256_file "$target_absolute") ||
+        codex_env_die "unable to digest observed target"
+      observed_digest="sha256:$observed_digest_value"
+    fi
+
+    write_allowed=false
+    if [ "$POLICY_ENABLED" = false ] || [ "$target_selected" = false ]; then
+      action=none
+      condition=Ready
+      what="The target remains untouched."
+      why="The selected profile does not opt in to this resource."
+      risk=none
+      remediation="Select the resource explicitly before requesting an apply plan."
+    else
+      case "$ownership" in
+        merged)
+          action=merge
+          condition=Blocked
+          what="The target requires a semantic merge."
+          why="No merge driver is available in the safe-observer phase."
+          risk=high
+          remediation="Define and test a source-preserving merge strategy before apply."
+          ;;
+        managed)
+          if [ "$observed_unsafe" = true ]; then
+            action=adopt
+            condition=Conflict
+            what="The managed target is a symbolic link or a non-regular file."
+            why="The controlled reconciler only writes regular files beneath ~/.codex."
+            risk=high
+            remediation="Replace the unsafe path manually, then regenerate the plan."
+          elif [ "$observed_exists" = true ]; then
+            if is_adopted "$target_id"; then
+              action=adopt
+              condition=Drifted
+              write_allowed=$FOR_APPLY
+              what="An existing file was explicitly selected for adoption."
+              why="The approved plan transfers ownership only for this resource."
+              risk=high
+              remediation="Verify the backup and rendered diff before approving the plan digest."
+            else
+              action=adopt
+              condition=Conflict
+              what="A file already exists at a managed target."
+              why="Ownership has not been explicitly adopted by codex-environment."
+              risk=high
+              remediation="Review the diff and regenerate the plan with --adopt for this resource."
+            fi
+          else
+            action=create
+            condition=Missing
+            write_allowed=$FOR_APPLY
+            what="The managed target does not exist."
+            why="The desired portable policy has not been materialized."
+            risk=medium
+            remediation="Approve the exact plan digest to create the target with a recoverable run record."
+          fi
+          ;;
+        imported)
+          action=import
+          condition=Drifted
+          what="The target is visible but remains user-owned."
+          why="Import records evidence and never transfers ownership automatically."
+          risk=low
+          remediation="Choose managed, merged, or ignored ownership explicitly."
+          ;;
+        ignored)
+          action=none
+          condition=Ready
+          what="The target is intentionally ignored."
+          why="The environment contract does not own this path."
+          risk=none
+          remediation="No action is required."
+          ;;
+        *)
+          codex_env_die "unsupported ownership mode: $ownership"
+          ;;
+      esac
+    fi
+
+    jq -n \
+      --arg kind portable-policy \
+      --arg id "$target_id" \
+      --arg path "$target_path" \
+      --arg ownership "$ownership" \
+      --arg action "$action" \
+      --arg condition "$condition" \
+      --argjson write_allowed "$write_allowed" \
+      --arg desired_digest "$desired_digest" \
+      --argjson observed_exists "$observed_exists" \
+      --arg observed_digest "$observed_digest" \
+      --arg what "$what" \
+      --arg why "$why" \
+      --arg risk "$risk" \
+      --arg remediation "$remediation" \
+      '{
+        kind: $kind,
+        id: $id,
+        path: $path,
+        ownership: $ownership,
+        action: $action,
+        condition: $condition,
+        write_allowed: $write_allowed,
+        desired_digest: $desired_digest,
+        observed: {
+          exists: $observed_exists,
+          digest: (if $observed_digest == "" then null else $observed_digest end)
+        },
+        explanation: {
+          what: $what,
+          why: $why,
+          risk: $risk,
+          remediation: $remediation
+        }
+      }' >>"$RESOURCES_NDJSON"
+done <"$TARGETS_TSV"
+
+jq -r '.local_only[] | [.id, .path, .ownership, .reason] | @tsv' \
+  "$ROOT/manifests/environment.json" >"$LOCAL_ONLY_TSV"
+
+while IFS='	' read -r target_id target_path ownership reason; do
+    case "$target_path" in
+      "~/"*)
+        target_absolute="$HOME/${target_path#\~/}"
+        ;;
+      *)
+        codex_env_die "local-only target must use a ~/ path"
+        ;;
+    esac
+    observed_exists=false
+    observed_digest=
+    if [ -L "$target_absolute" ] ||
+      { [ -e "$target_absolute" ] && [ ! -f "$target_absolute" ]; }; then
+      observed_exists=true
+    elif [ -f "$target_absolute" ]; then
+      observed_exists=true
+      observed_digest_value=$(codex_env_sha256_file "$target_absolute") ||
+        codex_env_die "unable to digest local-only target"
+      observed_digest="sha256:$observed_digest_value"
+    fi
+    jq -n \
+      --arg kind local-only \
+      --arg id "$target_id" \
+      --arg path "$target_path" \
+      --arg ownership "$ownership" \
+      --argjson observed_exists "$observed_exists" \
+      --arg observed_digest "$observed_digest" \
+      --arg why "$reason" \
+      '{
+        kind: $kind,
+        id: $id,
+        path: $path,
+        ownership: $ownership,
+        action: "observe",
+        condition: "Ready",
+        write_allowed: false,
+        desired_digest: null,
+        observed: {
+          exists: $observed_exists,
+          digest: (if $observed_digest == "" then null else $observed_digest end)
+        },
+        explanation: {
+          what: "The path is observed but never managed.",
+          why: $why,
+          risk: "none",
+          remediation: "Keep machine-specific and runtime-owned data outside the public contract."
+        }
+      }' >>"$RESOURCES_NDJSON"
+done <"$LOCAL_ONLY_TSV"
+
+jq -s '.' "$RESOURCES_NDJSON" >"$RESOURCES_JSON"
+
+jq -n \
+  --arg schema "../schemas/plan.schema.json" \
+  --arg contract_version "$CONTRACT_VERSION" \
+  --arg intent "$INTENT" \
+  --arg mode "$PLAN_MODE" \
+  --arg profile "$PROFILE_NAME" \
+  --arg input_digest "$INPUT_DIGEST" \
+  --argjson for_apply "$FOR_APPLY" \
+  --slurpfile inputs "$INPUTS_JSON" \
+  --slurpfile resources "$RESOURCES_JSON" \
+  '{
+    "$schema": $schema,
+    schema_version: 1,
+    contract_version: $contract_version,
+    mode: $mode,
+    intent: $intent,
+    profile: $profile,
+    input_digest: $input_digest,
+    inputs: $inputs[0],
+    mutations: {
+      allowed: (
+        $for_apply and
+        ([$resources[0][] | select(.write_allowed == true)] | length) > 0 and
+        ([
+          $resources[0][] |
+          select(
+            (.action != "none" and .action != "observe") and
+            .write_allowed == false
+          )
+        ] | length) == 0
+      ),
+      state_dir_created: false
+    },
+    state: {
+      reference: "xdg:codex-environment",
+      tracked_in_git: false
+    },
+    resources: $resources[0],
+    summary: {
+      total: ($resources[0] | length),
+      ready: ([$resources[0][] | select(.condition == "Ready")] | length),
+      drifted: ([$resources[0][] | select(.condition == "Drifted")] | length),
+      conflict: ([$resources[0][] | select(.condition == "Conflict")] | length),
+      missing: ([$resources[0][] | select(.condition == "Missing")] | length),
+      blocked: ([$resources[0][] | select(.condition == "Blocked")] | length)
+    }
+  }' >"$BASE_PLAN"
+
+jq -cS . "$BASE_PLAN" >"$CANONICAL_PLAN"
+PLAN_DIGEST_VALUE=$(codex_env_sha256_file "$CANONICAL_PLAN") ||
+  codex_env_die "unable to digest plan"
+PLAN_DIGEST="sha256:$PLAN_DIGEST_VALUE"
+jq --arg plan_digest "$PLAN_DIGEST" \
+  '. + {plan_digest: $plan_digest}' "$BASE_PLAN" >"$FINAL_PLAN"
+
+if [ "$OUTPUT_FORMAT" = json ]; then
+  cat "$FINAL_PLAN"
+  exit 0
+fi
+
+jq -r '
+  "PLAN intent=\(.intent) profile=\(.profile) mode=\(.mode)",
+  "Plan digest: \(.plan_digest)",
+  "Mutations allowed: \(.mutations.allowed)",
+  (
+    .resources[] |
+    "\(.condition) \(.kind):\(.id) action=\(.action) ownership=\(.ownership) path=\(.path)",
+    "  why: \(.explanation.why)",
+    "  remediation: \(.explanation.remediation)"
+  ),
+  (
+    "Plan summary: total=\(.summary.total) ready=\(.summary.ready) " +
+    "drifted=\(.summary.drifted) conflict=\(.summary.conflict) " +
+    "missing=\(.summary.missing) blocked=\(.summary.blocked)"
+  ),
+  "No files, packages, state directories, credentials, or external systems were modified."
+' "$FINAL_PLAN"

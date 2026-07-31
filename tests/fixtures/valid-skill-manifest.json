@@ -1,0 +1,32 @@
+{
+  "$schema": "../../schemas/skill-manifest.schema.json",
+  "schema_version": 1,
+  "mode": "audit",
+  "unmanaged_policy": "report",
+  "ownership_policy": "explicit",
+  "digest_algorithm": "sha256",
+  "entries": [
+    {
+      "id": "fixture-skill",
+      "install_target": "codex",
+      "ownership": "managed",
+      "desired": {
+        "source": {
+          "type": "git",
+          "locator": "https://example.invalid/fixture-skill.git"
+        },
+        "ref": "v1.0.0",
+        "version": "1.0.0",
+        "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "license": "MIT"
+      },
+      "provenance": {
+        "resolved_ref": null,
+        "digest": null,
+        "license": null,
+        "verified_at": null,
+        "status": "unknown"
+      }
+    }
+  ]
+}

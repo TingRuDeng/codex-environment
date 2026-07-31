@@ -1,0 +1,227 @@
+#!/bin/sh
+set -eu
+
+CODEX_ENV_SCRIPT_DIR=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd)
+export CODEX_ENV_SCRIPT_DIR
+. "$CODEX_ENV_SCRIPT_DIR/lib/common.sh"
+
+ROOT=$(codex_env_repo_root)
+OUTPUT_FORMAT=human
+CHECK=false
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --check)
+      CHECK=true
+      shift
+      ;;
+    --json)
+      OUTPUT_FORMAT=json
+      shift
+      ;;
+    *)
+      codex_env_die "usage: scripts/migrate-state --check [--json]"
+      ;;
+  esac
+done
+
+[ "$CHECK" = true ] ||
+  codex_env_die "state migration is never implicit; use --check"
+codex_env_use_jq || codex_env_die "jq is required to inspect state compatibility"
+codex_env_json_lint "$ROOT/migrations/registry.json" ||
+  codex_env_die "invalid migration registry"
+
+TARGET_SCHEMA=$(jq -r '.current_state_schema' "$ROOT/migrations/registry.json")
+jq -e '
+  .schema_version == 1 and
+  (.current_state_schema | type == "number" and . >= 1) and
+  (.migrations | type == "array") and
+  (([.migrations[].id] | unique | length) == (.migrations | length)) and
+  (([.migrations[] | "\(.from)->\(.to)"] | unique | length) ==
+    (.migrations | length)) and
+  all(.migrations[];
+    (.id | type == "string") and
+    (.from | type == "number") and
+    (.to | type == "number") and
+    .to > .from and
+    (.script | type == "string" and
+      test("^migrations/[A-Za-z0-9._/-]+$") and
+      (contains("..") | not)) and
+    (.digest | type == "string" and test("^sha256:[0-9a-f]{64}$"))
+  )
+' "$ROOT/migrations/registry.json" >/dev/null ||
+  codex_env_die "migration registry does not satisfy the v1 contract"
+
+MIGRATION_CHECK_TMP=$(
+  mktemp -d "${TMPDIR:-/tmp}/codex-environment-migration-check.XXXXXX"
+)
+trap 'rm -rf "$MIGRATION_CHECK_TMP"' 0 HUP INT TERM
+MIGRATION_ROWS="$MIGRATION_CHECK_TMP/migrations.tsv"
+jq -r '.migrations[] | [.script, .digest] | @tsv' \
+  "$ROOT/migrations/registry.json" >"$MIGRATION_ROWS"
+while IFS='	' read -r migration_script migration_digest; do
+  [ -n "$migration_script" ] || continue
+  [ -f "$ROOT/$migration_script" ] &&
+    [ ! -L "$ROOT/$migration_script" ] ||
+    codex_env_die "registered migration script is missing or unsafe"
+  migration_actual=$(codex_env_sha256_file "$ROOT/$migration_script") ||
+    codex_env_die "unable to digest registered migration"
+  [ "sha256:$migration_actual" = "$migration_digest" ] ||
+    codex_env_die "registered migration digest does not match its script"
+done <"$MIGRATION_ROWS"
+
+STATE_DIR=$(codex_env_state_dir)
+STATE_EXISTS=false
+OBSERVED_SCHEMA=null
+STATE_SOURCE=none
+CONDITION=Ready
+ACTION=none
+REASON="No local state exists; no migration is required."
+
+if [ -L "$STATE_DIR" ] ||
+  { [ -e "$STATE_DIR" ] && [ ! -d "$STATE_DIR" ]; }; then
+  STATE_EXISTS=true
+  STATE_SOURCE=unknown
+  CONDITION=Blocked
+  ACTION=blocked
+  REASON="The local state path is a symbolic link or non-directory."
+elif [ -d "$STATE_DIR" ]; then
+  STATE_EXISTS=true
+  METADATA="$STATE_DIR/state-metadata.json"
+  if [ -L "$METADATA" ]; then
+    STATE_SOURCE=unknown
+    CONDITION=Blocked
+    ACTION=blocked
+    REASON="State metadata is a symbolic link."
+  elif [ -f "$METADATA" ]; then
+    if jq -e '
+      .schema_version == 1 and
+      ((keys - [
+        "$schema",
+        "schema_version",
+        "state_schema_version",
+        "created_by_version",
+        "updated_at"
+      ]) | length == 0) and
+      (.state_schema_version | type == "number" and . >= 1) and
+      (.created_by_version | type == "string" and
+        test("^[0-9]+\\.[0-9]+\\.[0-9]+$")) and
+      (.updated_at | type == "string" and
+        test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))
+    ' "$METADATA" >/dev/null; then
+      OBSERVED_SCHEMA=$(jq -r '.state_schema_version' "$METADATA")
+      STATE_SOURCE=metadata
+    else
+      STATE_SOURCE=unknown
+      CONDITION=Blocked
+      ACTION=blocked
+      REASON="State metadata is invalid."
+    fi
+  else
+    UNKNOWN_TOP_LEVEL=false
+    for state_entry in "$STATE_DIR"/* "$STATE_DIR"/.[!.]*; do
+      [ -e "$state_entry" ] || [ -L "$state_entry" ] || continue
+      state_name=${state_entry##*/}
+      case "$state_name" in
+        runs | backups | lock | last-success.json)
+          ;;
+        *)
+          UNKNOWN_TOP_LEVEL=true
+          ;;
+      esac
+      if [ -L "$state_entry" ]; then
+        UNKNOWN_TOP_LEVEL=true
+      fi
+    done
+    if [ "$UNKNOWN_TOP_LEVEL" = true ]; then
+      STATE_SOURCE=unknown
+      CONDITION=Blocked
+      ACTION=blocked
+      REASON="Legacy state contains unknown or symbolic-link entries."
+    else
+      OBSERVED_SCHEMA=1
+      STATE_SOURCE=legacy-v0.2
+    fi
+  fi
+
+  if [ "$CONDITION" = Ready ]; then
+    if [ "$OBSERVED_SCHEMA" -eq "$TARGET_SCHEMA" ]; then
+      ACTION=none
+      REASON="Local state already uses the current schema."
+    elif [ "$OBSERVED_SCHEMA" -lt "$TARGET_SCHEMA" ]; then
+      if jq -e \
+        --argjson from "$OBSERVED_SCHEMA" \
+        --argjson to "$TARGET_SCHEMA" '
+          . as $registry |
+          def reaches($node; $target; $seen):
+            if $node == $target then true
+            elif ($seen | index($node)) != null then false
+            else
+              any(
+                $registry.migrations[];
+                .from == $node and
+                reaches(.to; $target; ($seen + [$node]))
+              )
+            end;
+          reaches($from; $to; [])
+        ' "$ROOT/migrations/registry.json" >/dev/null; then
+        ACTION=migration-required
+        REASON="A declared migration is required before this state can be used."
+      else
+        CONDITION=Blocked
+        ACTION=blocked
+        REASON="No declared migration path reaches the current state schema."
+      fi
+    else
+      CONDITION=Blocked
+      ACTION=blocked
+      REASON="Local state was created by a newer unsupported schema."
+    fi
+  fi
+fi
+
+REPORT=$(jq -n \
+  --arg schema "../schemas/migration-report.schema.json" \
+  --argjson state_exists "$STATE_EXISTS" \
+  --arg observed_schema "$OBSERVED_SCHEMA" \
+  --arg state_source "$STATE_SOURCE" \
+  --argjson target_schema "$TARGET_SCHEMA" \
+  --arg condition "$CONDITION" \
+  --arg action "$ACTION" \
+  --arg reason "$REASON" '
+    {
+      "$schema": $schema,
+      schema_version: 1,
+      mode: "read-only",
+      state: {
+        reference: "xdg:codex-environment",
+        exists: $state_exists,
+        observed_schema: (
+          if $observed_schema == "null"
+          then null
+          else ($observed_schema | tonumber)
+          end
+        ),
+        source: $state_source,
+        created: false
+      },
+      target_schema: $target_schema,
+      condition: $condition,
+      action: $action,
+      reason: $reason
+    }
+  ')
+
+if [ "$OUTPUT_FORMAT" = json ]; then
+  printf '%s\n' "$REPORT"
+else
+  printf '%s\n' "$REPORT" | jq -r '
+    "MIGRATION-CHECK condition=\(.condition) action=\(.action)",
+    "State: \(.state.reference) source=\(.state.source) observed=\(.state.observed_schema)",
+    "Target schema: \(.target_schema)",
+    "Reason: \(.reason)",
+    "No state directory or file was created or modified."
+  '
+fi
+
+[ "$CONDITION" = Ready ]

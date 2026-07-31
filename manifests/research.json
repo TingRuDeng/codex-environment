@@ -1,0 +1,112 @@
+{
+  "$schema": "../schemas/research-contract.schema.json",
+  "schema_version": 1,
+  "contract_version": "1.0.0",
+  "role": "optional-external-evidence",
+  "research_method": {
+    "category": "external-evidence-research",
+    "reference_implementation": "chatgpt-deep-research",
+    "availability": "optional-service-dependent"
+  },
+  "request": {
+    "template": "templates/deep-research-request.md",
+    "required_fields": [
+      "objective",
+      "decision-context",
+      "timeframe-or-as-of",
+      "source-policy",
+      "known-facts",
+      "assumptions",
+      "open-questions",
+      "exclusions",
+      "privacy-review"
+    ],
+    "privacy_review_required": true
+  },
+  "runtime": {
+    "core_required": false,
+    "invocation": "explicit",
+    "implicit_network": false,
+    "automatic_browser_control": false,
+    "api_integration": false,
+    "credentials_managed": false,
+    "conversation_state_managed": false,
+    "may_authorize_mutation": false
+  },
+  "routing": {
+    "deep_research_requires_all": [
+      "external-current-or-niche-evidence",
+      "multi-step",
+      "multi-source"
+    ],
+    "use_search_for": [
+      "quick-fact-lookup",
+      "single-source-current-fact"
+    ],
+    "never_for": [
+      "local-code-analysis",
+      "local-runtime-diagnosis",
+      "sensitive-context-required"
+    ],
+    "advisor_handoff": "optional-for-architecture-decisions"
+  },
+  "privacy": {
+    "sanitization_required": true,
+    "allowed_inputs": [
+      "sanitized-problem-statement",
+      "public-repository-evidence",
+      "user-approved-nonsensitive-files"
+    ],
+    "forbidden_inputs": [
+      "credentials",
+      "tokens",
+      "cookies",
+      "private-keys",
+      "raw-private-source",
+      "raw-logs",
+      "session-data",
+      "personal-absolute-paths"
+    ],
+    "persist_raw_transcript": false,
+    "persist_uploaded_materials": false,
+    "persist_conversation_identifiers": false,
+    "committable_outputs": [
+      "sanitized-summary",
+      "citation-list",
+      "adr-reference"
+    ]
+  },
+  "evidence": {
+    "source_priority": [
+      "official-documentation",
+      "official-source-repository",
+      "official-release-notes",
+      "primary-research",
+      "reputable-secondary-source"
+    ],
+    "citation_required": true,
+    "source_links_required": true,
+    "claim_source_traceability_required": true,
+    "freshness_context_required": true,
+    "contradictions_required": true,
+    "missing_evidence_required": true
+  },
+  "output": {
+    "trust_level": "advisory-only",
+    "required_sections": [
+      "summary",
+      "findings",
+      "citations",
+      "uncertainty",
+      "limitations"
+    ],
+    "statuses": [
+      "READY",
+      "NEED_EVIDENCE",
+      "BLOCKED"
+    ],
+    "requires_codex_verification": true,
+    "may_modify_local_state": false,
+    "may_authorize_git_or_release": false
+  }
+}

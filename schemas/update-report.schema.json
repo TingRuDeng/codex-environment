@@ -1,0 +1,150 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:codex-environment:schema:update-report:1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "mode",
+    "current",
+    "candidate",
+    "state",
+    "condition",
+    "action",
+    "input_digest",
+    "report_digest",
+    "explanation"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "mode": {
+      "const": "read-only"
+    },
+    "current": {
+      "$ref": "#/$defs/release"
+    },
+    "candidate": {
+      "$ref": "#/$defs/release"
+    },
+    "state": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reference",
+        "observed_schema",
+        "compatible",
+        "created"
+      ],
+      "properties": {
+        "reference": {
+          "const": "xdg:codex-environment"
+        },
+        "observed_schema": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "compatible": {
+          "type": "boolean"
+        },
+        "created": {
+          "const": false
+        }
+      }
+    },
+    "condition": {
+      "enum": [
+        "Ready",
+        "Blocked"
+      ]
+    },
+    "action": {
+      "enum": [
+        "none",
+        "upgrade",
+        "blocked"
+      ]
+    },
+    "input_digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "report_digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "explanation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "what",
+        "why",
+        "risk",
+        "remediation"
+      ],
+      "properties": {
+        "what": {
+          "type": "string",
+          "minLength": 1
+        },
+        "why": {
+          "type": "string",
+          "minLength": 1
+        },
+        "risk": {
+          "enum": [
+            "none",
+            "medium",
+            "high"
+          ]
+        },
+        "remediation": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  },
+  "$defs": {
+    "release": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "contract_version",
+        "state_schema_minimum",
+        "state_schema_current",
+        "state_schema_maximum"
+      ],
+      "properties": {
+        "version": {
+          "type": "string",
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+        },
+        "contract_version": {
+          "type": "string",
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+        },
+        "state_schema_minimum": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "state_schema_current": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "state_schema_maximum": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    }
+  }
+}
