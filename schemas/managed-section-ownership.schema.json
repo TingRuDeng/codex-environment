@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:codex-environment:schema:managed-section-ownership:1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "resource_id",
+    "target",
+    "driver",
+    "marker_id",
+    "ownership_scope",
+    "managed_region_digest",
+    "source_digest",
+    "applied_output_digest",
+    "created_by_version",
+    "updated_at"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "resource_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]*$"
+    },
+    "target": {
+      "type": "string",
+      "pattern": "^~/\\.codex/"
+    },
+    "driver": {
+      "const": "managed-section-v1"
+    },
+    "marker_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9:-]*$"
+    },
+    "ownership_scope": {
+      "const": "marker-bounded-region"
+    },
+    "managed_region_digest": {
+      "$ref": "#/$defs/sha256"
+    },
+    "source_digest": {
+      "$ref": "#/$defs/sha256"
+    },
+    "applied_output_digest": {
+      "$ref": "#/$defs/sha256"
+    },
+    "created_by_version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "updated_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    }
+  }
+}

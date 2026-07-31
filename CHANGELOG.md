@@ -3,6 +3,24 @@
 All notable changes follow semantic versioning. The project starts its stable
 public contract at 1.0.0.
 
+## [Unreleased]
+
+## 1.3.0 - 2026-07-31
+
+### Added
+
+- Added the `managed-section-v1` detect-only contract for `global-agents`,
+  including exact marker classification and a future XDG ownership-proof
+  schema.
+- Added regression coverage for absent, valid, one-sided, duplicate, nested,
+  and reversed marker structures.
+
+### Security
+
+- Kept every merged-target outcome non-writable. Detection does not modify
+  `~/.codex/AGENTS.md`, create ownership state, enable adoption, or authorize
+  apply.
+
 ## 1.2.0 - 2026-07-31
 
 ### Added

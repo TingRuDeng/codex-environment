@@ -30,7 +30,7 @@ pass "doctor validates the pre-jq bootstrap path with plutil"
 
 jq -e '
   .schema_version == 1 and
-  .contract_version == "1.2.0" and
+  .contract_version == "1.3.0" and
   .role == "optional-external-evidence" and
   .research_method.reference_implementation == "chatgpt-deep-research" and
   .runtime.core_required == false and
@@ -69,6 +69,37 @@ if grep -Eiq 'chatgpt|deep[[:space:]_-]*research|research\.json' \
   fail "managed target mutations depend on the optional research layer"
 fi
 pass "core mutation commands remain independent of ChatGPT and Deep Research"
+
+jq -e '
+  any(.portable_policy.targets[];
+    .id == "global-agents" and
+    .path == "~/.codex/AGENTS.md" and
+    .ownership == "merged" and
+    .activation == "opt-in" and
+    .materializer == "chezmoi" and
+    .management_strategy == "merge-required" and
+    .merge == {
+      driver: "managed-section-v1",
+      mode: "detect-only",
+      marker_id: "codex-environment:global-agents",
+      ownership_scope: "marker-bounded-region",
+      proof_reference: "xdg:codex-environment/ownership/global-agents.json",
+      proof_schema: "schemas/managed-section-ownership.schema.json"
+    }
+  )
+' "$ROOT/manifests/environment.json" >/dev/null ||
+  fail "global-agents managed-section contract is incomplete"
+jq -e '
+  .additionalProperties == false and
+  .properties.driver.const == "managed-section-v1" and
+  .properties.ownership_scope.const == "marker-bounded-region" and
+  (.required | index("managed_region_digest")) and
+  (.required | index("source_digest")) and
+  (.required | index("applied_output_digest")) and
+  .["$defs"].sha256.pattern == "^sha256:[0-9a-f]{64}$"
+' "$ROOT/schemas/managed-section-ownership.schema.json" >/dev/null ||
+  fail "managed-section ownership proof schema is incomplete"
+pass "managed-section contract is explicit and future ownership proof is schema-bound"
 
 inventory_json=$(
   HOME="$TEST_TMP/home" \
@@ -270,14 +301,14 @@ merged_plan_json=$(
     --profile "$ROOT/tests/fixtures/merged-profile.json"
 )
 printf '%s\n' "$merged_plan_json" | jq -e '
-  .summary.blocked == 1 and
+  .summary.missing == 1 and
   any(.resources[];
     .ownership == "merged" and
-    .condition == "Blocked" and
+    .condition == "Missing" and
     .write_allowed == false
   )
 ' >/dev/null || fail "merged profile did not fail closed"
-pass "plan explains semantic-merge blockers"
+pass "missing merged target remains read-only"
 
 for observer_command in init import plan; do
   HOME="$TEST_TMP/home" \
@@ -799,7 +830,7 @@ jq -e '
 jq -e '
   .schema_version == 1 and
   .state_schema_version == 1 and
-  .created_by_version == "1.2.0"
+  .created_by_version == "1.3.0"
 ' "$SUCCESS_STATE/state-metadata.json" >/dev/null ||
   fail "successful apply did not record state compatibility metadata"
 jq -e '
@@ -916,10 +947,10 @@ jq -e '
   .mutations.allowed == false and
   any(.resources[];
     .id == "global-agents" and
-    .condition == "Blocked" and
+    .condition == "Conflict" and
     .write_allowed == false
   )
-' "$MERGED_PLAN" >/dev/null || fail "merged target was not blocked"
+' "$MERGED_PLAN" >/dev/null || fail "unmarked merged target was not rejected"
 if HOME="$MERGED_CASE/home" \
   XDG_STATE_HOME="$MERGED_CASE/state" \
   XDG_CONFIG_HOME="$MERGED_CASE/config" \
@@ -934,6 +965,99 @@ fi
 grep -q '^user-owned-agents$' "$MERGED_CASE/home/.codex/AGENTS.md" ||
   fail "blocked merged target changed"
 pass "merged ownership remains read-only"
+
+MARKER_BEGIN='<!-- codex-environment:global-agents:managed-section-v1 BEGIN -->'
+MARKER_END='<!-- codex-environment:global-agents:managed-section-v1 END -->'
+for marker_state in valid absent missing-begin missing-end duplicate nested reversed; do
+  MARKER_CASE="$TEST_TMP/v13-marker-$marker_state"
+  mkdir -p \
+    "$MARKER_CASE/home/.codex" \
+    "$MARKER_CASE/state" \
+    "$MARKER_CASE/config" \
+    "$MARKER_CASE/cache" \
+    "$MARKER_CASE/tmp"
+  MARKER_TARGET="$MARKER_CASE/home/.codex/AGENTS.md"
+  case "$marker_state" in
+    valid)
+      printf '%s\nmanaged\n%s\n' "$MARKER_BEGIN" "$MARKER_END" \
+        >"$MARKER_TARGET"
+      marker_condition=Blocked
+      ;;
+    absent)
+      printf '%s\n' 'user-owned content' >"$MARKER_TARGET"
+      marker_condition=Conflict
+      ;;
+    missing-begin)
+      printf '%s\n' "$MARKER_END" >"$MARKER_TARGET"
+      marker_condition=Conflict
+      ;;
+    missing-end)
+      printf '%s\n' "$MARKER_BEGIN" >"$MARKER_TARGET"
+      marker_condition=Conflict
+      ;;
+    duplicate)
+      printf '%s\n%s\n%s\n%s\n' \
+        "$MARKER_BEGIN" "$MARKER_END" "$MARKER_BEGIN" "$MARKER_END" \
+        >"$MARKER_TARGET"
+      marker_condition=Conflict
+      ;;
+    nested)
+      printf '%s\n%s\n%s\n%s\n' \
+        "$MARKER_BEGIN" "$MARKER_BEGIN" "$MARKER_END" "$MARKER_END" \
+        >"$MARKER_TARGET"
+      marker_condition=Conflict
+      ;;
+    reversed)
+      printf '%s\n%s\n' "$MARKER_END" "$MARKER_BEGIN" >"$MARKER_TARGET"
+      marker_condition=Conflict
+      ;;
+  esac
+  detected_state=$(
+    sh -c '. "$1"; codex_env_managed_section_state "$2" "$3"' sh \
+      "$ROOT/scripts/lib/managed-section.sh" \
+      "$MARKER_TARGET" \
+      codex-environment:global-agents
+  )
+  [ "$detected_state" = "$marker_state" ] ||
+    fail "managed-section detector misclassified $marker_state as $detected_state"
+  marker_digest_before=$(digest_file "$MARKER_TARGET")
+  MARKER_PLAN="$MARKER_CASE/plan.json"
+  HOME="$MARKER_CASE/home" \
+    XDG_STATE_HOME="$MARKER_CASE/state" \
+    XDG_CONFIG_HOME="$MARKER_CASE/config" \
+    XDG_CACHE_HOME="$MARKER_CASE/cache" \
+    TMPDIR="$MARKER_CASE/tmp" \
+    CODEX_ENV_CHEZMOI_BIN="$ROOT/tests/fixtures/bin/chezmoi" \
+    "$TRANSACTION_PLAN" --json --for-apply \
+    --profile "$ROOT/tests/fixtures/merged-profile.json" >"$MARKER_PLAN"
+  jq -e \
+    --arg condition "$marker_condition" '
+      .mutations.allowed == false and
+      any(.resources[];
+        .id == "global-agents" and
+        .action == "merge" and
+        .condition == $condition and
+        .write_allowed == false
+      )
+    ' "$MARKER_PLAN" >/dev/null ||
+    fail "managed-section plan did not fail closed for $marker_state"
+  [ "$marker_digest_before" = "$(digest_file "$MARKER_TARGET")" ] ||
+    fail "managed-section detection changed $marker_state content"
+  [ ! -e "$MARKER_CASE/state/codex-environment" ] ||
+    fail "managed-section detection wrote observed state for $marker_state"
+done
+if HOME="$TEST_TMP/v13-marker-valid/home" \
+  XDG_STATE_HOME="$TEST_TMP/v13-marker-valid/state" \
+  XDG_CONFIG_HOME="$TEST_TMP/v13-marker-valid/config" \
+  XDG_CACHE_HOME="$TEST_TMP/v13-marker-valid/cache" \
+  TMPDIR="$TEST_TMP/v13-marker-valid/tmp" \
+  CODEX_ENV_CHEZMOI_BIN="$ROOT/tests/fixtures/bin/chezmoi" \
+  "$TRANSACTION_PLAN" --json --for-apply \
+  --profile "$ROOT/tests/fixtures/merged-profile.json" \
+  --adopt global-agents >/dev/null 2>&1; then
+  fail "merged ownership accepted managed-target adoption"
+fi
+pass "managed-section marker states are deterministic and never writable"
 
 SYMLINK_CASE="$TEST_TMP/v02-symlink"
 mkdir -p \
@@ -1041,7 +1165,7 @@ jq -e '
     .management_strategy == "replace-after-adoption"
   )
 ' "$ROOT/manifests/environment.json" >/dev/null ||
-  fail "rollback compatibility test is not using the v1.2 public target"
+  fail "rollback compatibility test is not using the public raw-copy target"
 HOME="$ADOPT_CASE/home" \
   XDG_STATE_HOME="$ADOPT_CASE/state" \
   XDG_CONFIG_HOME="$ADOPT_CASE/config" \
@@ -1283,8 +1407,8 @@ V10_UPDATE=$(
 )
 printf '%s\n' "$V10_UPDATE" | jq -e '
   .mode == "read-only" and
-  .current.version == "1.2.0" and
-  .candidate.version == "1.2.0" and
+  .current.version == "1.3.0" and
+  .candidate.version == "1.3.0" and
   .condition == "Ready" and
   .action == "none" and
   .state.compatible == true and
@@ -1314,6 +1438,7 @@ mkdir -p \
   "$CANDIDATE/manifests" \
   "$CANDIDATE/migrations" \
   "$CANDIDATE/schemas" \
+  "$CANDIDATE/scripts/lib" \
   "$CANDIDATE/templates"
 cp "$ROOT/VERSION" "$CANDIDATE/VERSION"
 cp "$ROOT/manifests/environment.json" \
@@ -1326,30 +1451,34 @@ cp "$ROOT/migrations/registry.json" \
   "$CANDIDATE/migrations/registry.json"
 cp "$ROOT/templates/deep-research-request.md" \
   "$CANDIDATE/templates/deep-research-request.md"
+cp "$ROOT/scripts/plan" "$CANDIDATE/scripts/plan"
+cp "$ROOT/scripts/lib/managed-section.sh" \
+  "$CANDIDATE/scripts/lib/managed-section.sh"
 for candidate_schema in \
   environment-contract.schema.json \
   plan.schema.json \
   compatibility.schema.json \
   research-contract.schema.json \
   migration-registry.schema.json \
-  state-metadata.schema.json; do
+  state-metadata.schema.json \
+  managed-section-ownership.schema.json; do
   cp "$ROOT/schemas/$candidate_schema" \
     "$CANDIDATE/schemas/$candidate_schema"
 done
-printf '1.3.0\n' >"$CANDIDATE/VERSION"
-jq '.contract_version = "1.3.0"' \
+printf '1.4.0\n' >"$CANDIDATE/VERSION"
+jq '.contract_version = "1.4.0"' \
   "$CANDIDATE/manifests/environment.json" \
   >"$CANDIDATE/manifests/environment.next.json"
 mv "$CANDIDATE/manifests/environment.next.json" \
   "$CANDIDATE/manifests/environment.json"
 jq '
-  .tool_version = "1.3.0" |
-  .contract_version = "1.3.0"
+  .tool_version = "1.4.0" |
+  .contract_version = "1.4.0"
 ' "$CANDIDATE/manifests/compatibility.json" \
   >"$CANDIDATE/manifests/compatibility.next.json"
 mv "$CANDIDATE/manifests/compatibility.next.json" \
   "$CANDIDATE/manifests/compatibility.json"
-jq '.contract_version = "1.3.0"' \
+jq '.contract_version = "1.4.0"' \
   "$CANDIDATE/manifests/research.json" \
   >"$CANDIDATE/manifests/research.next.json"
 mv "$CANDIDATE/manifests/research.next.json" \
@@ -1363,8 +1492,8 @@ CANDIDATE_UPDATE=$(
     "$ROOT/scripts/update" --check --candidate "$CANDIDATE" --json
 )
 printf '%s\n' "$CANDIDATE_UPDATE" | jq -e '
-  .current.version == "1.2.0" and
-  .candidate.version == "1.3.0" and
+  .current.version == "1.3.0" and
+  .candidate.version == "1.4.0" and
   .condition == "Ready" and
   .action == "upgrade" and
   .state.compatible == true
@@ -1372,6 +1501,21 @@ printf '%s\n' "$CANDIDATE_UPDATE" | jq -e '
 printf '%s\n' "$CANDIDATE_UPDATE" | grep -F "$CANDIDATE" >/dev/null 2>&1 &&
   fail "candidate update report leaked its local source path"
 pass "explicit newer local candidate is reported without self-updating"
+
+mv "$CANDIDATE/scripts/lib/managed-section.sh" \
+  "$CANDIDATE/scripts/lib/managed-section.missing"
+if HOME="$V10_CASE/home" \
+  XDG_STATE_HOME="$V10_CASE/state" \
+  XDG_CONFIG_HOME="$V10_CASE/config" \
+  XDG_CACHE_HOME="$V10_CASE/cache" \
+  TMPDIR="$V10_CASE/tmp" \
+  "$ROOT/scripts/update" --check --candidate "$CANDIDATE" --json \
+  >/dev/null 2>&1; then
+  fail "update accepted a candidate without its managed-section driver"
+fi
+mv "$CANDIDATE/scripts/lib/managed-section.missing" \
+  "$CANDIDATE/scripts/lib/managed-section.sh"
+pass "candidate release validation binds the managed-section driver"
 
 jq '.runtime.core_required = true' \
   "$CANDIDATE/manifests/research.json" \

@@ -52,12 +52,15 @@ validate_release_tree() {
     schemas/research-contract.schema.json \
     schemas/migration-registry.schema.json \
     schemas/state-metadata.schema.json \
+    schemas/managed-section-ownership.schema.json \
+    scripts/plan \
+    scripts/lib/managed-section.sh \
     templates/deep-research-request.md; do
     [ -f "$release_root/$release_file" ] &&
       [ ! -L "$release_root/$release_file" ] ||
       return 1
     case "$release_file" in
-      VERSION | templates/deep-research-request.md)
+      VERSION | templates/deep-research-request.md | scripts/plan | scripts/lib/managed-section.sh)
         ;;
       *)
         codex_env_json_lint \
@@ -116,7 +119,37 @@ validate_release_tree() {
             .ownership == "managed" and
             .management_strategy == "replace-after-adoption"
           )
+        ) and
+        (
+          if .ownership == "merged" then
+            .materializer == "chezmoi" and
+            .management_strategy == "merge-required" and
+            .merge.driver == "managed-section-v1" and
+            .merge.mode == "detect-only" and
+            (.merge.marker_id | type == "string" and
+              test("^[a-z0-9][a-z0-9:-]*$")) and
+            .merge.ownership_scope == "marker-bounded-region" and
+            (.merge.proof_reference | type == "string" and
+              test("^xdg:codex-environment/ownership/[a-z0-9][a-z0-9-]*\\.json$")) and
+            .merge.proof_schema == "schemas/managed-section-ownership.schema.json"
+          else
+            (.merge? == null)
+          end
         )
+      ) and
+      any(.portable_policy.targets[];
+        .id == "global-agents" and
+        .path == "~/.codex/AGENTS.md" and
+        .source == "dot_codex/AGENTS.md.tmpl" and
+        .ownership == "merged" and
+        .materializer == "chezmoi" and
+        .management_strategy == "merge-required" and
+        .merge.driver == "managed-section-v1" and
+        .merge.mode == "detect-only" and
+        .merge.marker_id == "codex-environment:global-agents" and
+        .merge.ownership_scope == "marker-bounded-region" and
+        .merge.proof_reference == "xdg:codex-environment/ownership/global-agents.json" and
+        .merge.proof_schema == "schemas/managed-section-ownership.schema.json"
       ) and
       any(.portable_policy.targets[];
         .id == "default-agent" and
@@ -401,6 +434,9 @@ for release_side in current candidate; do
     schemas/research-contract.schema.json \
     schemas/migration-registry.schema.json \
     schemas/state-metadata.schema.json \
+    schemas/managed-section-ownership.schema.json \
+    scripts/plan \
+    scripts/lib/managed-section.sh \
     templates/deep-research-request.md; do
     release_digest=$(codex_env_sha256_file "$release_root/$release_file") ||
       codex_env_die "unable to digest update input"
