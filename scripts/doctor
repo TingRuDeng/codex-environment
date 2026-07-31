@@ -41,6 +41,7 @@ for required_file in \
   docs/releases.md \
   docs/research.md \
   docs/advisors.md \
+  docs/advisor-runtime.md \
   docs/adr/0001-environment-contract-and-safe-reconciliation.md \
   docs/adr/0002-controlled-managed-target-transactions.md \
   docs/adr/0003-stable-compatibility-and-release-contract.md \
@@ -49,10 +50,12 @@ for required_file in \
   docs/adr/0006-user-owned-raw-copy-source.md \
   docs/adr/0007-deterministic-managed-section-detection.md \
   docs/adr/0008-provider-neutral-external-advisor-contract.md \
+  docs/adr/0009-optional-advisor-reliability-control-plane.md \
   manifests/environment.json \
   manifests/compatibility.json \
   manifests/research.json \
   manifests/advisor.json \
+  manifests/advisor-runtime.json \
   manifests/skills.json \
   migrations/registry.json \
   profiles/default.json \
@@ -72,6 +75,8 @@ for required_file in \
   schemas/managed-section-ownership.schema.json \
   schemas/research-contract.schema.json \
   schemas/advisor-contract.schema.json \
+  schemas/advisor-runtime.schema.json \
+  schemas/advisor-request-state.schema.json \
   chezmoi/.chezmoidata.json \
   chezmoi/.chezmoiignore \
   templates/deep-research-request.md \
@@ -83,6 +88,8 @@ for required_file in \
   scripts/update \
   scripts/migrate-state \
   scripts/release-check \
+  scripts/advisor-runtime \
+  scripts/lib/common.sh \
   scripts/lib/managed-section.sh \
   scripts/lib/transaction.sh; do
   if [ -f "$ROOT/$required_file" ]; then
@@ -97,6 +104,7 @@ for json_file in \
   "$ROOT/manifests/compatibility.json" \
   "$ROOT/manifests/research.json" \
   "$ROOT/manifests/advisor.json" \
+  "$ROOT/manifests/advisor-runtime.json" \
   "$ROOT/manifests/skills.json" \
   "$ROOT/migrations/registry.json" \
   "$ROOT/profiles/default.json" \
@@ -116,6 +124,8 @@ for json_file in \
   "$ROOT/schemas/managed-section-ownership.schema.json" \
   "$ROOT/schemas/research-contract.schema.json" \
   "$ROOT/schemas/advisor-contract.schema.json" \
+  "$ROOT/schemas/advisor-runtime.schema.json" \
+  "$ROOT/schemas/advisor-request-state.schema.json" \
   "$ROOT/chezmoi/.chezmoidata.json"; do
   if codex_env_json_lint "$json_file"; then
     pass "valid JSON: ${json_file#"$ROOT/"}"
@@ -462,6 +472,138 @@ if codex_env_use_jq; then
 
   if jq -e '
     .schema_version == 1 and
+    (keys | sort) == [
+      "$schema",
+      "authority",
+      "command",
+      "contract_version",
+      "guarantees",
+      "privacy",
+      "protocol_version",
+      "role",
+      "runtime",
+      "schema_version",
+      "state",
+      "states",
+      "transitions"
+    ] and
+    (.contract_version | type == "string" and
+      test("^[0-9]+\\.[0-9]+\\.[0-9]+$")) and
+    .role == "optional-advisor-reliability-control-plane" and
+    .protocol_version == 1 and
+    .command == "codex-environment advisor-runtime" and
+    .runtime == {
+      core_required: false,
+      transport_included: false,
+      implicit_network: false,
+      automatic_browser_control: false,
+      credentials_managed: false,
+      provider_conversation_state_managed: false,
+      may_authorize_mutation: false
+    } and
+    .state == {
+      reference: "xdg:codex-environment/advisor-runtime",
+      ledger_schema: "schemas/advisor-request-state.schema.json",
+      atomic_single_file_write: true,
+      exclusive_mutation_lock: true,
+      stale_lock_policy: "fail-closed-manual-recovery",
+      single_flight_scope: "project-label-and-advisor-type"
+    } and
+    .states == [
+      "PREPARED",
+      "SUBMITTING",
+      "UNKNOWN",
+      "SUBMITTED_CONFIRMED",
+      "RESPONSE_OBSERVED",
+      "CAPTURED",
+      "VERIFIED",
+      "RATE_LIMITED",
+      "AUTH_REQUIRED",
+      "FAILED"
+    ] and
+    [.transitions[].command] == [
+      "begin-send",
+      "confirm-submitted",
+      "mark-unknown",
+      "reconcile-accepted",
+      "reconcile-absent",
+      "observe-response",
+      "capture",
+      "verify",
+      "mark-error",
+      "resume"
+    ] and
+    (.transitions[] | select(.command == "mark-error") | .from) == [
+      "PREPARED",
+      "SUBMITTED_CONFIRMED",
+      "RESPONSE_OBSERVED",
+      "CAPTURED"
+    ] and
+    .guarantees.send_once == true and
+    .guarantees.unknown_requires_reconciliation == true and
+    .guarantees.remote_absence_required_before_resend == true and
+    .guarantees.request_digest_required_for_mutation == true and
+    .guarantees.privacy_attestation_required_before_prepare == true and
+    .guarantees.terminal_states == ["VERIFIED", "FAILED"] and
+    (.privacy.persisted_fields | index("route-key-digest")) != null and
+    (.privacy.forbidden_persisted_fields | index("project-label")) != null and
+    (.privacy.forbidden_persisted_fields | index("raw-request")) != null and
+    (.privacy.forbidden_persisted_fields | index("raw-response")) != null and
+    (.privacy.forbidden_persisted_fields | index("provider-conversation-id")) != null and
+    (.privacy.forbidden_persisted_fields | index("cookie")) != null and
+    (.privacy.forbidden_persisted_fields | index("token")) != null and
+    (.privacy.forbidden_persisted_fields | index("personal-absolute-path")) != null and
+    .authority == {
+      trust_level: "advisory-only",
+      "verified_means_local-review-complete": true,
+      may_modify_project_files: false,
+      may_authorize_git_or_release: false
+    }
+  ' "$ROOT/manifests/advisor-runtime.json" >/dev/null; then
+    pass "optional advisor runtime contract invariants"
+  else
+    fail "optional advisor runtime contract invariants"
+  fi
+
+  if jq -e '
+    .type == "object" and
+    .additionalProperties == false and
+    .properties.schema_version.const == 1 and
+    .properties.role.const == "optional-advisor-reliability-control-plane" and
+    .properties.protocol_version.const == 1 and
+    .["$defs"].runtime.additionalProperties == false and
+    .["$defs"]["local-state"].additionalProperties == false and
+    .["$defs"].guarantees.additionalProperties == false and
+    .["$defs"].privacy.additionalProperties == false and
+    .["$defs"].authority.additionalProperties == false and
+    .["$defs"].runtime.properties.transport_included.const == false and
+    .["$defs"].runtime.properties.implicit_network.const == false and
+    .["$defs"].runtime.properties.credentials_managed.const == false and
+    .["$defs"].authority.properties.may_modify_project_files.const == false and
+    .["$defs"].authority.properties.may_authorize_git_or_release.const == false
+  ' "$ROOT/schemas/advisor-runtime.schema.json" >/dev/null &&
+    jq -e '
+      .type == "object" and
+      .additionalProperties == false and
+      .properties.schema_version.const == 1 and
+      .properties.request_id.pattern == "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$" and
+      .properties.route_key["$ref"] == "#/$defs/sha256" and
+      .properties.request_digest["$ref"] == "#/$defs/sha256" and
+      .properties.last_reconciliation.oneOf[1]["$ref"] == "#/$defs/reconciliation" and
+      .properties.last_error.oneOf[1]["$ref"] == "#/$defs/error" and
+      .["$defs"].reconciliation.additionalProperties == false and
+      .["$defs"].error.additionalProperties == false and
+      (.["$defs"].error.properties | has("message") | not) and
+      (.["$defs"] | has("raw_request") | not) and
+      (.["$defs"] | has("raw_response") | not)
+    ' "$ROOT/schemas/advisor-request-state.schema.json" >/dev/null; then
+    pass "advisor runtime schemas are strict and metadata-only"
+  else
+    fail "advisor runtime schema invariants"
+  fi
+
+  if jq -e '
+    .schema_version == 1 and
     .platform.os == "darwin" and
     .reproducibility.level == "declaration" and
     .lifecycle.mode == "controlled-reconciler" and
@@ -769,6 +911,26 @@ else
   else
     fail "optional advisor contract invariants"
   fi
+
+  if [ "$(codex_env_json_get "$ROOT/manifests/advisor-runtime.json" schema_version)" = 1 ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor-runtime.json" role)" = optional-advisor-reliability-control-plane ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor-runtime.json" protocol_version)" = 1 ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor-runtime.json" runtime.core_required)" = false ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor-runtime.json" runtime.transport_included)" = false ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor-runtime.json" runtime.implicit_network)" = false ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor-runtime.json" runtime.automatic_browser_control)" = false ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor-runtime.json" runtime.credentials_managed)" = false ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor-runtime.json" guarantees.send_once)" = true ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor-runtime.json" guarantees.unknown_requires_reconciliation)" = true ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor-runtime.json" guarantees.remote_absence_required_before_resend)" = true ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor-runtime.json" authority.trust_level)" = advisory-only ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor-runtime.json" authority.may_modify_project_files)" = false ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor-runtime.json" authority.may_authorize_git_or_release)" = false ]; then
+    pass "optional advisor runtime top-level invariants (plutil fallback)"
+    warn "jq is missing; advisor runtime exact-list validation is skipped"
+  else
+    fail "optional advisor runtime contract invariants"
+  fi
 fi
 
 if [ "$(codex_env_json_get "$ROOT/profiles/default.json" schema_version)" = 1 ] &&
@@ -799,11 +961,15 @@ RESEARCH_CONTRACT_VERSION=$(
 ADVISOR_CONTRACT_VERSION=$(
   codex_env_json_get "$ROOT/manifests/advisor.json" contract_version
 ) || ADVISOR_CONTRACT_VERSION=
+ADVISOR_RUNTIME_CONTRACT_VERSION=$(
+  codex_env_json_get "$ROOT/manifests/advisor-runtime.json" contract_version
+) || ADVISOR_RUNTIME_CONTRACT_VERSION=
 if [ "$VERSION" = "$CONTRACT_VERSION" ] &&
   [ "$VERSION" = "$COMPATIBILITY_VERSION" ] &&
   [ "$VERSION" = "$RESEARCH_CONTRACT_VERSION" ] &&
-  [ "$VERSION" = "$ADVISOR_CONTRACT_VERSION" ]; then
-  pass "VERSION matches environment, compatibility, research, and advisor contracts"
+  [ "$VERSION" = "$ADVISOR_CONTRACT_VERSION" ] &&
+  [ "$VERSION" = "$ADVISOR_RUNTIME_CONTRACT_VERSION" ]; then
+  pass "VERSION matches environment, compatibility, research, advisor, and advisor runtime contracts"
 else
   fail "VERSION does not match all public contracts"
 fi
@@ -816,6 +982,7 @@ for executable_file in \
   scripts/update \
   scripts/migrate-state \
   scripts/release-check \
+  scripts/advisor-runtime \
   scripts/doctor; do
   if [ -x "$ROOT/$executable_file" ]; then
     pass "executable command: $executable_file"

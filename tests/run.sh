@@ -22,6 +22,8 @@ mkdir -p \
   "$TEST_TMP/cache" \
   "$TEST_TMP/tmp"
 
+"$ROOT/tests/advisor-runtime.sh"
+
 "$ROOT/scripts/doctor" >/dev/null
 pass "doctor accepts repository contract"
 
@@ -30,7 +32,7 @@ pass "doctor validates the pre-jq bootstrap path with plutil"
 
 jq -e '
   .schema_version == 1 and
-  .contract_version == "1.4.0" and
+  .contract_version == "1.5.0" and
   .role == "optional-external-evidence" and
   .research_method.reference_implementation == "chatgpt-deep-research" and
   .runtime.core_required == false and
@@ -56,7 +58,7 @@ jq -e '
   fail "optional research contract widened the runtime or authority boundary"
 jq -e '
   .schema_version == 1 and
-  .contract_version == "1.4.0" and
+  .contract_version == "1.5.0" and
   .role == "optional-external-advisor" and
   .binding.project_label_source == "exact-local-project-label" and
   .binding.title_template == "<PROJECT_LABEL>-<ADVISOR_TYPE>" and
@@ -907,7 +909,7 @@ jq -e '
 jq -e '
   .schema_version == 1 and
   .state_schema_version == 1 and
-  .created_by_version == "1.4.0"
+  .created_by_version == "1.5.0"
 ' "$SUCCESS_STATE/state-metadata.json" >/dev/null ||
   fail "successful apply did not record state compatibility metadata"
 jq -e '
@@ -1484,8 +1486,8 @@ V10_UPDATE=$(
 )
 printf '%s\n' "$V10_UPDATE" | jq -e '
   .mode == "read-only" and
-  .current.version == "1.4.0" and
-  .candidate.version == "1.4.0" and
+  .current.version == "1.5.0" and
+  .candidate.version == "1.5.0" and
   .condition == "Ready" and
   .action == "none" and
   .state.compatible == true and
@@ -1514,10 +1516,13 @@ CANDIDATE="$V10_CASE/candidate"
 mkdir -p \
   "$CANDIDATE/manifests" \
   "$CANDIDATE/migrations" \
+  "$CANDIDATE/profiles" \
   "$CANDIDATE/schemas" \
   "$CANDIDATE/scripts/lib" \
+  "$CANDIDATE/chezmoi/dot_codex" \
   "$CANDIDATE/templates"
 cp "$ROOT/VERSION" "$CANDIDATE/VERSION"
+cp "$ROOT/Brewfile" "$CANDIDATE/Brewfile"
 cp "$ROOT/manifests/environment.json" \
   "$CANDIDATE/manifests/environment.json"
 cp "$ROOT/manifests/compatibility.json" \
@@ -1526,50 +1531,122 @@ cp "$ROOT/manifests/research.json" \
   "$CANDIDATE/manifests/research.json"
 cp "$ROOT/manifests/advisor.json" \
   "$CANDIDATE/manifests/advisor.json"
+cp "$ROOT/manifests/advisor-runtime.json" \
+  "$CANDIDATE/manifests/advisor-runtime.json"
+cp "$ROOT/manifests/skills.json" \
+  "$CANDIDATE/manifests/skills.json"
 cp "$ROOT/migrations/registry.json" \
   "$CANDIDATE/migrations/registry.json"
+cp "$ROOT/profiles/default.json" \
+  "$CANDIDATE/profiles/default.json"
+cp "$ROOT/chezmoi/.chezmoidata.json" \
+  "$CANDIDATE/chezmoi/.chezmoidata.json"
+cp "$ROOT/chezmoi/.chezmoiignore" \
+  "$CANDIDATE/chezmoi/.chezmoiignore"
+cp "$ROOT/chezmoi/dot_codex/AGENTS.md.tmpl" \
+  "$CANDIDATE/chezmoi/dot_codex/AGENTS.md.tmpl"
 cp "$ROOT/templates/deep-research-request.md" \
   "$CANDIDATE/templates/deep-research-request.md"
 cp "$ROOT/templates/advisory-request.md" \
   "$CANDIDATE/templates/advisory-request.md"
 cp "$ROOT/scripts/plan" "$CANDIDATE/scripts/plan"
+cp "$ROOT/scripts/codex-environment" "$CANDIDATE/scripts/codex-environment"
+cp "$ROOT/scripts/advisor-runtime" "$CANDIDATE/scripts/advisor-runtime"
+for candidate_script in \
+  bootstrap \
+  inventory \
+  apply \
+  rollback \
+  update \
+  migrate-state \
+  doctor \
+  skill-audit \
+  release-check; do
+  cp "$ROOT/scripts/$candidate_script" \
+    "$CANDIDATE/scripts/$candidate_script"
+done
+cp "$ROOT/scripts/lib/common.sh" \
+  "$CANDIDATE/scripts/lib/common.sh"
 cp "$ROOT/scripts/lib/managed-section.sh" \
   "$CANDIDATE/scripts/lib/managed-section.sh"
+cp "$ROOT/scripts/lib/transaction.sh" \
+  "$CANDIDATE/scripts/lib/transaction.sh"
 for candidate_schema in \
   environment-contract.schema.json \
+  skill-manifest.schema.json \
+  profile.schema.json \
   plan.schema.json \
+  inventory.schema.json \
+  backup-manifest.schema.json \
+  run-state.schema.json \
+  last-success.schema.json \
   compatibility.schema.json \
   research-contract.schema.json \
   advisor-contract.schema.json \
+  advisor-runtime.schema.json \
+  advisor-request-state.schema.json \
   migration-registry.schema.json \
+  update-report.schema.json \
+  migration-report.schema.json \
   state-metadata.schema.json \
   managed-section-ownership.schema.json; do
   cp "$ROOT/schemas/$candidate_schema" \
     "$CANDIDATE/schemas/$candidate_schema"
 done
-printf '1.5.0\n' >"$CANDIDATE/VERSION"
-jq '.contract_version = "1.5.0"' \
+jq '.mode = "enforce"' \
+  "$CANDIDATE/manifests/skills.json" \
+  >"$CANDIDATE/manifests/skills.changed.json"
+mv "$CANDIDATE/manifests/skills.changed.json" \
+  "$CANDIDATE/manifests/skills.json"
+if HOME="$V10_CASE/home" \
+  XDG_STATE_HOME="$V10_CASE/state" \
+  XDG_CONFIG_HOME="$V10_CASE/config" \
+  XDG_CACHE_HOME="$V10_CASE/cache" \
+  TMPDIR="$V10_CASE/tmp" \
+  "$ROOT/scripts/update" --check --candidate "$CANDIDATE" --json \
+  >"$V10_CASE/same-version-drift.json" 2>/dev/null; then
+  fail "update accepted different release inputs under the current version"
+fi
+jq -e '
+  .current.version == "1.5.0" and
+  .candidate.version == "1.5.0" and
+  .condition == "Blocked" and
+  .action == "blocked" and
+  .explanation.risk == "high"
+' "$V10_CASE/same-version-drift.json" >/dev/null ||
+  fail "same-version drift was not reported as an immutable release conflict"
+cp "$ROOT/manifests/skills.json" \
+  "$CANDIDATE/manifests/skills.json"
+pass "same-version release input drift fails closed"
+
+printf '1.6.0\n' >"$CANDIDATE/VERSION"
+jq '.contract_version = "1.6.0"' \
   "$CANDIDATE/manifests/environment.json" \
   >"$CANDIDATE/manifests/environment.next.json"
 mv "$CANDIDATE/manifests/environment.next.json" \
   "$CANDIDATE/manifests/environment.json"
 jq '
-  .tool_version = "1.5.0" |
-  .contract_version = "1.5.0"
+  .tool_version = "1.6.0" |
+  .contract_version = "1.6.0"
 ' "$CANDIDATE/manifests/compatibility.json" \
   >"$CANDIDATE/manifests/compatibility.next.json"
 mv "$CANDIDATE/manifests/compatibility.next.json" \
   "$CANDIDATE/manifests/compatibility.json"
-jq '.contract_version = "1.5.0"' \
+jq '.contract_version = "1.6.0"' \
   "$CANDIDATE/manifests/research.json" \
   >"$CANDIDATE/manifests/research.next.json"
 mv "$CANDIDATE/manifests/research.next.json" \
   "$CANDIDATE/manifests/research.json"
-jq '.contract_version = "1.5.0"' \
+jq '.contract_version = "1.6.0"' \
   "$CANDIDATE/manifests/advisor.json" \
   >"$CANDIDATE/manifests/advisor.next.json"
 mv "$CANDIDATE/manifests/advisor.next.json" \
   "$CANDIDATE/manifests/advisor.json"
+jq '.contract_version = "1.6.0"' \
+  "$CANDIDATE/manifests/advisor-runtime.json" \
+  >"$CANDIDATE/manifests/advisor-runtime.next.json"
+mv "$CANDIDATE/manifests/advisor-runtime.next.json" \
+  "$CANDIDATE/manifests/advisor-runtime.json"
 CANDIDATE_UPDATE=$(
   HOME="$V10_CASE/home" \
     XDG_STATE_HOME="$V10_CASE/state" \
@@ -1579,8 +1656,8 @@ CANDIDATE_UPDATE=$(
     "$ROOT/scripts/update" --check --candidate "$CANDIDATE" --json
 )
 printf '%s\n' "$CANDIDATE_UPDATE" | jq -e '
-  .current.version == "1.4.0" and
-  .candidate.version == "1.5.0" and
+  .current.version == "1.5.0" and
+  .candidate.version == "1.6.0" and
   .condition == "Ready" and
   .action == "upgrade" and
   .state.compatible == true
@@ -1588,6 +1665,55 @@ printf '%s\n' "$CANDIDATE_UPDATE" | jq -e '
 printf '%s\n' "$CANDIDATE_UPDATE" | grep -F "$CANDIDATE" >/dev/null 2>&1 &&
   fail "candidate update report leaked its local source path"
 pass "explicit newer local candidate is reported without self-updating"
+
+jq '.runtime.transport_included = true' \
+  "$CANDIDATE/manifests/advisor-runtime.json" \
+  >"$CANDIDATE/manifests/advisor-runtime.invalid.json"
+mv "$CANDIDATE/manifests/advisor-runtime.invalid.json" \
+  "$CANDIDATE/manifests/advisor-runtime.json"
+if HOME="$V10_CASE/home" \
+  XDG_STATE_HOME="$V10_CASE/state" \
+  XDG_CONFIG_HOME="$V10_CASE/config" \
+  XDG_CACHE_HOME="$V10_CASE/cache" \
+  TMPDIR="$V10_CASE/tmp" \
+  "$ROOT/scripts/update" --check --candidate "$CANDIDATE" --json \
+  >/dev/null 2>&1; then
+  fail "update accepted an advisor runtime with embedded provider transport"
+fi
+jq '.runtime.transport_included = false' \
+  "$CANDIDATE/manifests/advisor-runtime.json" \
+  >"$CANDIDATE/manifests/advisor-runtime.next.json"
+mv "$CANDIDATE/manifests/advisor-runtime.next.json" \
+  "$CANDIDATE/manifests/advisor-runtime.json"
+pass "candidate release validation keeps provider transport outside the runtime"
+
+mv "$CANDIDATE/scripts/advisor-runtime" \
+  "$CANDIDATE/scripts/advisor-runtime.missing"
+if HOME="$V10_CASE/home" \
+  XDG_STATE_HOME="$V10_CASE/state" \
+  XDG_CONFIG_HOME="$V10_CASE/config" \
+  XDG_CACHE_HOME="$V10_CASE/cache" \
+  TMPDIR="$V10_CASE/tmp" \
+  "$ROOT/scripts/update" --check --candidate "$CANDIDATE" --json \
+  >/dev/null 2>&1; then
+  fail "update accepted a candidate without its advisor runtime command"
+fi
+mv "$CANDIDATE/scripts/advisor-runtime.missing" \
+  "$CANDIDATE/scripts/advisor-runtime"
+pass "candidate release validation binds the advisor runtime command"
+
+mv "$CANDIDATE/scripts/apply" "$CANDIDATE/scripts/apply.missing"
+if HOME="$V10_CASE/home" \
+  XDG_STATE_HOME="$V10_CASE/state" \
+  XDG_CONFIG_HOME="$V10_CASE/config" \
+  XDG_CACHE_HOME="$V10_CASE/cache" \
+  TMPDIR="$V10_CASE/tmp" \
+  "$ROOT/scripts/update" --check --candidate "$CANDIDATE" --json \
+  >/dev/null 2>&1; then
+  fail "update accepted a candidate without its core apply command"
+fi
+mv "$CANDIDATE/scripts/apply.missing" "$CANDIDATE/scripts/apply"
+pass "candidate release validation binds core dispatcher commands"
 
 mv "$CANDIDATE/scripts/lib/managed-section.sh" \
   "$CANDIDATE/scripts/lib/managed-section.missing"

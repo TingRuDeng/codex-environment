@@ -42,28 +42,58 @@ validate_release_tree() {
   release_root=$1
   for release_file in \
     VERSION \
+    Brewfile \
     manifests/environment.json \
     manifests/compatibility.json \
     manifests/research.json \
     manifests/advisor.json \
+    manifests/advisor-runtime.json \
+    manifests/skills.json \
     migrations/registry.json \
+    profiles/default.json \
     schemas/environment-contract.schema.json \
+    schemas/skill-manifest.schema.json \
+    schemas/profile.schema.json \
     schemas/plan.schema.json \
+    schemas/inventory.schema.json \
+    schemas/backup-manifest.schema.json \
+    schemas/run-state.schema.json \
+    schemas/last-success.schema.json \
     schemas/compatibility.schema.json \
     schemas/research-contract.schema.json \
     schemas/advisor-contract.schema.json \
+    schemas/advisor-runtime.schema.json \
+    schemas/advisor-request-state.schema.json \
     schemas/migration-registry.schema.json \
+    schemas/update-report.schema.json \
+    schemas/migration-report.schema.json \
     schemas/state-metadata.schema.json \
     schemas/managed-section-ownership.schema.json \
+    scripts/codex-environment \
+    scripts/bootstrap \
+    scripts/inventory \
     scripts/plan \
+    scripts/apply \
+    scripts/rollback \
+    scripts/update \
+    scripts/migrate-state \
+    scripts/doctor \
+    scripts/skill-audit \
+    scripts/release-check \
+    scripts/advisor-runtime \
+    scripts/lib/common.sh \
+    scripts/lib/transaction.sh \
     scripts/lib/managed-section.sh \
+    chezmoi/.chezmoidata.json \
+    chezmoi/.chezmoiignore \
+    chezmoi/dot_codex/AGENTS.md.tmpl \
     templates/deep-research-request.md \
     templates/advisory-request.md; do
     [ -f "$release_root/$release_file" ] &&
       [ ! -L "$release_root/$release_file" ] ||
       return 1
     case "$release_file" in
-      VERSION | templates/deep-research-request.md | templates/advisory-request.md | scripts/plan | scripts/lib/managed-section.sh)
+      VERSION | Brewfile | templates/* | scripts/* | scripts/lib/* | chezmoi/.chezmoiignore | chezmoi/dot_codex/AGENTS.md.tmpl)
         ;;
       *)
         codex_env_json_lint \
@@ -91,6 +121,40 @@ validate_release_tree() {
       .update_policy.candidate_must_be_explicit == true and
       .update_policy.unknown_state_schema == "deny"
     ' "$release_root/manifests/compatibility.json" >/dev/null ||
+    return 1
+  jq -e '
+    .schema_version == 1 and
+    (.mode == "audit" or .mode == "enforce") and
+    (.unmanaged_policy == "report" or .unmanaged_policy == "fail") and
+    .ownership_policy == "explicit" and
+    .digest_algorithm == "sha256" and
+    (.entries | type == "array") and
+    all(.entries[];
+      (.id | type == "string" and length > 0) and
+      (.ownership == "managed" or
+        .ownership == "imported" or
+        .ownership == "ignored") and
+      (.desired.digest | type == "string" and
+        test("^sha256:[0-9a-f]{64}$")) and
+      (.provenance.status == "verified" or
+        .provenance.status == "unknown" or
+        .provenance.status == "conflict")
+    )
+  ' "$release_root/manifests/skills.json" >/dev/null ||
+    return 1
+  jq -e '
+    .schema_version == 1 and
+    (.name | type == "string" and length > 0) and
+    (.codex_policy_enabled | type == "boolean") and
+    (.portable_policy_targets | type == "array") and
+    ((.portable_policy_targets | unique | length) ==
+      (.portable_policy_targets | length)) and
+    (.homebrew_bundle_enabled | type == "boolean") and
+    (.skills_mode == "audit" or .skills_mode == "enforce") and
+    .observed_state.kind == "xdg" and
+    .observed_state.relative_path == "codex-environment" and
+    .observed_state.reference == "xdg:codex-environment"
+  ' "$release_root/profiles/default.json" >/dev/null ||
     return 1
   jq -e \
     --arg version "$release_version" '
@@ -477,6 +541,119 @@ validate_release_tree() {
       }
     ' "$release_root/manifests/advisor.json" >/dev/null ||
     return 1
+  jq -e \
+    --arg version "$release_version" '
+      .schema_version == 1 and
+      (keys | sort) == [
+        "$schema",
+        "authority",
+        "command",
+        "contract_version",
+        "guarantees",
+        "privacy",
+        "protocol_version",
+        "role",
+        "runtime",
+        "schema_version",
+        "state",
+        "states",
+        "transitions"
+      ] and
+      .contract_version == $version and
+      .role == "optional-advisor-reliability-control-plane" and
+      .protocol_version == 1 and
+      .command == "codex-environment advisor-runtime" and
+      .runtime == {
+        core_required: false,
+        transport_included: false,
+        implicit_network: false,
+        automatic_browser_control: false,
+        credentials_managed: false,
+        provider_conversation_state_managed: false,
+        may_authorize_mutation: false
+      } and
+      .state == {
+        reference: "xdg:codex-environment/advisor-runtime",
+        ledger_schema: "schemas/advisor-request-state.schema.json",
+        atomic_single_file_write: true,
+        exclusive_mutation_lock: true,
+        stale_lock_policy: "fail-closed-manual-recovery",
+        single_flight_scope: "project-label-and-advisor-type"
+      } and
+      .states == [
+        "PREPARED",
+        "SUBMITTING",
+        "UNKNOWN",
+        "SUBMITTED_CONFIRMED",
+        "RESPONSE_OBSERVED",
+        "CAPTURED",
+        "VERIFIED",
+        "RATE_LIMITED",
+        "AUTH_REQUIRED",
+        "FAILED"
+      ] and
+      [.transitions[].command] == [
+        "begin-send",
+        "confirm-submitted",
+        "mark-unknown",
+        "reconcile-accepted",
+        "reconcile-absent",
+        "observe-response",
+        "capture",
+        "verify",
+        "mark-error",
+        "resume"
+      ] and
+      (.transitions[] | select(.command == "mark-error") | .from) == [
+        "PREPARED",
+        "SUBMITTED_CONFIRMED",
+        "RESPONSE_OBSERVED",
+        "CAPTURED"
+      ] and
+      .guarantees.send_once == true and
+      .guarantees.unknown_requires_reconciliation == true and
+      .guarantees.remote_absence_required_before_resend == true and
+      .guarantees.request_digest_required_for_mutation == true and
+      .guarantees.privacy_attestation_required_before_prepare == true and
+      .guarantees.terminal_states == ["VERIFIED", "FAILED"] and
+      (.privacy.forbidden_persisted_fields | index("project-label")) != null and
+      (.privacy.forbidden_persisted_fields | index("raw-request")) != null and
+      (.privacy.forbidden_persisted_fields | index("raw-response")) != null and
+      (.privacy.forbidden_persisted_fields | index("provider-conversation-id")) != null and
+      (.privacy.forbidden_persisted_fields | index("cookie")) != null and
+      (.privacy.forbidden_persisted_fields | index("token")) != null and
+      .authority == {
+        trust_level: "advisory-only",
+        "verified_means_local-review-complete": true,
+        may_modify_project_files: false,
+        may_authorize_git_or_release: false
+      }
+    ' "$release_root/manifests/advisor-runtime.json" >/dev/null ||
+    return 1
+  jq -e '
+    .type == "object" and
+    .additionalProperties == false and
+    .properties.schema_version.const == 1 and
+    .properties.role.const == "optional-advisor-reliability-control-plane" and
+    .properties.protocol_version.const == 1 and
+    .["$defs"].runtime.additionalProperties == false and
+    .["$defs"].runtime.properties.transport_included.const == false and
+    .["$defs"].runtime.properties.implicit_network.const == false and
+    .["$defs"].runtime.properties.credentials_managed.const == false and
+    .["$defs"].authority.properties.may_modify_project_files.const == false and
+    .["$defs"].authority.properties.may_authorize_git_or_release.const == false
+  ' "$release_root/schemas/advisor-runtime.schema.json" >/dev/null ||
+    return 1
+  jq -e '
+    .type == "object" and
+    .additionalProperties == false and
+    .properties.schema_version.const == 1 and
+    .properties.route_key["$ref"] == "#/$defs/sha256" and
+    .properties.request_digest["$ref"] == "#/$defs/sha256" and
+    .["$defs"].error.additionalProperties == false and
+    (.["$defs"].error.properties | has("message") | not)
+  ' "$release_root/schemas/advisor-request-state.schema.json" >/dev/null ||
+    return 1
   release_contract=$(
     jq -r '.contract_version' "$release_root/manifests/environment.json"
   ) || return 1
@@ -562,40 +739,80 @@ UPDATE_TMP=$(mktemp -d "${TMPDIR:-/tmp}/codex-environment-update.XXXXXX")
 trap 'rm -rf "$UPDATE_TMP"' 0 HUP INT TERM
 INPUTS_RAW="$UPDATE_TMP/inputs.raw"
 INPUTS_CANONICAL="$UPDATE_TMP/inputs.canonical"
+CURRENT_INPUTS_RAW="$UPDATE_TMP/current-inputs.raw"
+CURRENT_INPUTS_CANONICAL="$UPDATE_TMP/current-inputs.canonical"
+CANDIDATE_INPUTS_RAW="$UPDATE_TMP/candidate-inputs.raw"
+CANDIDATE_INPUTS_CANONICAL="$UPDATE_TMP/candidate-inputs.canonical"
 BASE_REPORT="$UPDATE_TMP/base-report.json"
 CANONICAL_REPORT="$UPDATE_TMP/canonical-report.json"
 FINAL_REPORT="$UPDATE_TMP/report.json"
 : >"$INPUTS_RAW"
+: >"$CURRENT_INPUTS_RAW"
+: >"$CANDIDATE_INPUTS_RAW"
 
 for release_side in current candidate; do
   if [ "$release_side" = current ]; then
     release_root=$ROOT
+    release_inputs_raw=$CURRENT_INPUTS_RAW
   else
     release_root=$CANDIDATE
+    release_inputs_raw=$CANDIDATE_INPUTS_RAW
   fi
   for release_file in \
     VERSION \
+    Brewfile \
     manifests/environment.json \
     manifests/compatibility.json \
     manifests/research.json \
     manifests/advisor.json \
+    manifests/advisor-runtime.json \
+    manifests/skills.json \
     migrations/registry.json \
+    profiles/default.json \
     schemas/environment-contract.schema.json \
+    schemas/skill-manifest.schema.json \
+    schemas/profile.schema.json \
     schemas/plan.schema.json \
+    schemas/inventory.schema.json \
+    schemas/backup-manifest.schema.json \
+    schemas/run-state.schema.json \
+    schemas/last-success.schema.json \
     schemas/compatibility.schema.json \
     schemas/research-contract.schema.json \
     schemas/advisor-contract.schema.json \
+    schemas/advisor-runtime.schema.json \
+    schemas/advisor-request-state.schema.json \
     schemas/migration-registry.schema.json \
+    schemas/update-report.schema.json \
+    schemas/migration-report.schema.json \
     schemas/state-metadata.schema.json \
     schemas/managed-section-ownership.schema.json \
+    scripts/codex-environment \
+    scripts/bootstrap \
+    scripts/inventory \
     scripts/plan \
+    scripts/apply \
+    scripts/rollback \
+    scripts/update \
+    scripts/migrate-state \
+    scripts/doctor \
+    scripts/skill-audit \
+    scripts/release-check \
+    scripts/advisor-runtime \
+    scripts/lib/common.sh \
+    scripts/lib/transaction.sh \
     scripts/lib/managed-section.sh \
+    chezmoi/.chezmoidata.json \
+    chezmoi/.chezmoiignore \
+    chezmoi/dot_codex/AGENTS.md.tmpl \
     templates/deep-research-request.md \
     templates/advisory-request.md; do
     release_digest=$(codex_env_sha256_file "$release_root/$release_file") ||
       codex_env_die "unable to digest update input"
     printf '%s/%s\t%s\n' \
       "$release_side" "$release_file" "$release_digest" >>"$INPUTS_RAW"
+    printf '%s\t%s\n' \
+      "$release_file" "$release_digest" >>"$release_inputs_raw"
   done
   release_migration_rows="$UPDATE_TMP/$release_side-migrations.tsv"
   jq -r '.migrations[] | .script' \
@@ -606,12 +823,24 @@ for release_side in current candidate; do
       codex_env_die "unable to digest registered migration input"
     printf '%s/%s\t%s\n' \
       "$release_side" "$release_script" "$release_digest" >>"$INPUTS_RAW"
+    printf '%s\t%s\n' \
+      "$release_script" "$release_digest" >>"$release_inputs_raw"
   done <"$release_migration_rows"
 done
 LC_ALL=C sort "$INPUTS_RAW" >"$INPUTS_CANONICAL"
+LC_ALL=C sort "$CURRENT_INPUTS_RAW" >"$CURRENT_INPUTS_CANONICAL"
+LC_ALL=C sort "$CANDIDATE_INPUTS_RAW" >"$CANDIDATE_INPUTS_CANONICAL"
 INPUT_DIGEST_VALUE=$(codex_env_sha256_file "$INPUTS_CANONICAL") ||
   codex_env_die "unable to bind update inputs"
 INPUT_DIGEST="sha256:$INPUT_DIGEST_VALUE"
+CURRENT_RELEASE_DIGEST=$(codex_env_sha256_file "$CURRENT_INPUTS_CANONICAL") ||
+  codex_env_die "unable to bind current release inputs"
+CANDIDATE_RELEASE_DIGEST=$(codex_env_sha256_file "$CANDIDATE_INPUTS_CANONICAL") ||
+  codex_env_die "unable to bind candidate release inputs"
+RELEASE_INPUTS_EQUAL=false
+if [ "$CURRENT_RELEASE_DIGEST" = "$CANDIDATE_RELEASE_DIGEST" ]; then
+  RELEASE_INPUTS_EQUAL=true
+fi
 
 if MIGRATION_REPORT=$(
   "$ROOT/scripts/migrate-state" --check --json 2>/dev/null
@@ -658,6 +887,14 @@ if [ "$STATE_COMPATIBLE" != true ]; then
   WHY="The state schema is unknown or outside the candidate compatibility range."
   RISK=high
   REMEDIATION="Use a release that supports the observed schema or add a reviewed migration."
+elif [ "$VERSION_RELATION" = same ] &&
+  [ "$RELEASE_INPUTS_EQUAL" != true ]; then
+  CONDITION=Blocked
+  ACTION=blocked
+  WHAT="The candidate reuses the current version for different release inputs."
+  WHY="A semantic version must identify one immutable public contract and command tree."
+  RISK=high
+  REMEDIATION="Use an identical candidate or assign a newer version and re-run validation."
 elif [ "$VERSION_RELATION" = newer ]; then
   ACTION=upgrade
   WHAT="A newer compatible local candidate is available."

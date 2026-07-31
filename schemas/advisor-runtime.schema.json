@@ -1,0 +1,274 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:codex-environment:schema:advisor-runtime:1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "$schema",
+    "schema_version",
+    "contract_version",
+    "role",
+    "protocol_version",
+    "command",
+    "runtime",
+    "state",
+    "states",
+    "transitions",
+    "guarantees",
+    "privacy",
+    "authority"
+  ],
+  "properties": {
+    "$schema": {
+      "const": "../schemas/advisor-runtime.schema.json"
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "contract_version": {
+      "$ref": "#/$defs/semver"
+    },
+    "role": {
+      "const": "optional-advisor-reliability-control-plane"
+    },
+    "protocol_version": {
+      "const": 1
+    },
+    "command": {
+      "const": "codex-environment advisor-runtime"
+    },
+    "runtime": {
+      "$ref": "#/$defs/runtime"
+    },
+    "state": {
+      "$ref": "#/$defs/local-state"
+    },
+    "states": {
+      "type": "array",
+      "minItems": 10,
+      "maxItems": 10,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/request-state"
+      }
+    },
+    "transitions": {
+      "type": "array",
+      "minItems": 10,
+      "items": {
+        "$ref": "#/$defs/transition"
+      }
+    },
+    "guarantees": {
+      "$ref": "#/$defs/guarantees"
+    },
+    "privacy": {
+      "$ref": "#/$defs/privacy"
+    },
+    "authority": {
+      "$ref": "#/$defs/authority"
+    }
+  },
+  "$defs": {
+    "semver": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "request-state": {
+      "enum": [
+        "PREPARED",
+        "SUBMITTING",
+        "UNKNOWN",
+        "SUBMITTED_CONFIRMED",
+        "RESPONSE_OBSERVED",
+        "CAPTURED",
+        "VERIFIED",
+        "RATE_LIMITED",
+        "AUTH_REQUIRED",
+        "FAILED"
+      ]
+    },
+    "runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "core_required",
+        "transport_included",
+        "implicit_network",
+        "automatic_browser_control",
+        "credentials_managed",
+        "provider_conversation_state_managed",
+        "may_authorize_mutation"
+      ],
+      "properties": {
+        "core_required": {
+          "const": false
+        },
+        "transport_included": {
+          "const": false
+        },
+        "implicit_network": {
+          "const": false
+        },
+        "automatic_browser_control": {
+          "const": false
+        },
+        "credentials_managed": {
+          "const": false
+        },
+        "provider_conversation_state_managed": {
+          "const": false
+        },
+        "may_authorize_mutation": {
+          "const": false
+        }
+      }
+    },
+    "local-state": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reference",
+        "ledger_schema",
+        "atomic_single_file_write",
+        "exclusive_mutation_lock",
+        "stale_lock_policy",
+        "single_flight_scope"
+      ],
+      "properties": {
+        "reference": {
+          "const": "xdg:codex-environment/advisor-runtime"
+        },
+        "ledger_schema": {
+          "const": "schemas/advisor-request-state.schema.json"
+        },
+        "atomic_single_file_write": {
+          "const": true
+        },
+        "exclusive_mutation_lock": {
+          "const": true
+        },
+        "stale_lock_policy": {
+          "const": "fail-closed-manual-recovery"
+        },
+        "single_flight_scope": {
+          "const": "project-label-and-advisor-type"
+        }
+      }
+    },
+    "transition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "command",
+        "from",
+        "to"
+      ],
+      "properties": {
+        "command": {
+          "type": "string",
+          "pattern": "^[a-z][a-z-]+$"
+        },
+        "from": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/request-state"
+          }
+        },
+        "to": {
+          "type": "string",
+          "pattern": "^[A-Z|_-]+$|^recorded-resume-state$"
+        }
+      }
+    },
+    "guarantees": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "send_once",
+        "unknown_requires_reconciliation",
+        "remote_absence_required_before_resend",
+        "request_digest_required_for_mutation",
+        "privacy_attestation_required_before_prepare",
+        "terminal_states"
+      ],
+      "properties": {
+        "send_once": {
+          "const": true
+        },
+        "unknown_requires_reconciliation": {
+          "const": true
+        },
+        "remote_absence_required_before_resend": {
+          "const": true
+        },
+        "request_digest_required_for_mutation": {
+          "const": true
+        },
+        "privacy_attestation_required_before_prepare": {
+          "const": true
+        },
+        "terminal_states": {
+          "const": [
+            "VERIFIED",
+            "FAILED"
+          ]
+        }
+      }
+    },
+    "privacy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "persisted_fields",
+        "forbidden_persisted_fields"
+      ],
+      "properties": {
+        "persisted_fields": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z-]+$"
+          }
+        },
+        "forbidden_persisted_fields": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z-]+$"
+          }
+        }
+      }
+    },
+    "authority": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "trust_level",
+        "verified_means_local-review-complete",
+        "may_modify_project_files",
+        "may_authorize_git_or_release"
+      ],
+      "properties": {
+        "trust_level": {
+          "const": "advisory-only"
+        },
+        "verified_means_local-review-complete": {
+          "const": true
+        },
+        "may_modify_project_files": {
+          "const": false
+        },
+        "may_authorize_git_or_release": {
+          "const": false
+        }
+      }
+    }
+  }
+}
