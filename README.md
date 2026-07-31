@@ -2,7 +2,7 @@
 
 面向 macOS 的开源 Codex 环境契约与安全协调工具。它把公开工具、用户选择、本机状态和敏感信息分层管理，使环境可以先观察、再计划、经明确批准后只修改已认领的目标。
 
-当前版本为 v1.3 Managed-section Detection：
+当前版本为 v1.4 Provider-neutral Advisor Contract：
 
 - `inventory`、`init`、`import`、`plan`、`update --check` 和 `migrate --check` 只读；
 - `apply` 只写 profile 显式选择且 ownership 为 `managed` 的目标；
@@ -10,6 +10,7 @@
 - 每次写入都有独占锁、stale-plan 校验、备份、原子替换、Doctor 和回滚状态；
 - `merged`、`imported`、`ignored`、凭据、运行态和机器专属配置不会被覆盖；
 - `default-agent` 可从固定 XDG 用户源逐字节物化，私人内容不进入公开仓库；
+- 外部顾问按精确项目 label 和固定顾问类型绑定，核心不依赖具体 provider；
 - tag 发布会生成确定性源码归档和 `SHA256SUMS`。
 
 ChatGPT Pro、需求顾问、Deep Research、浏览器登录态或任何在线 AI 服务都不是运行依赖。无法使用这些服务的用户仍可使用全部本地核心能力；在线顾问只属于可选的外部复核层，Deep Research 只属于可选的外部证据层。
@@ -30,6 +31,16 @@ Public Tool
 3. 每个受管资产必须保留 provenance。
 4. observed state 只属于本机，不进入公开 Git。
 5. 每个拒绝都必须说明 what、why、risk 和 remediation。
+
+## 可选外部顾问
+
+需求与架构、疑难排障和发布前独立复核采用统一的 provider-neutral 契约。顾问
+标题必须精确匹配 `<PROJECT_LABEL>-<ADVISOR_TYPE>`；旧 `Codex-*` 标题只用于
+保留历史的一次性改名，不再接收新请求。
+
+请求必须先建立本地证据并只发送已脱敏的最小上下文。回复始终是
+`advisory-only`，由 Codex 或维护者在本地复核，不能直接修改文件、Git 或发布。
+具体边界见 [可选外部顾问层](docs/advisors.md)。
 
 ## 可选外部研究
 
@@ -77,9 +88,9 @@ AGENTS、`.codegraph/` 索引和 Stop Hook opt-in marker。它不会安装工具
 
 ## 受控写入
 
-v1.3 的 portable policy 仍默认关闭。`global-agents` 保持 `merged`，本版只增加
-exact-line 托管区段识别；即使标记有效，也不会授权 `apply` 写入、首次认领或
-创建 ownership proof。
+v1.4 的 portable policy 仍默认关闭。`global-agents` 保持 `merged`，沿用 v1.3
+的 exact-line 托管区段识别；即使标记有效，也不会授权 `apply` 写入、首次认领
+或创建 ownership proof。
 `default-agent` 使用用户自有完整 desired file，公开仓库不保存个人模型、未知
 TOML 键或 instructions。
 
@@ -166,10 +177,10 @@ xdg:codex-environment
 ## 组件职责
 
 - `Brewfile`：声明期望工具集合，不承诺精确版本锁定。
-- `manifests/`：声明产品边界、ownership、兼容范围、Skill 来源和研究边界。
+- `manifests/`：声明产品边界、ownership、兼容范围、Skill 来源、顾问和研究边界。
 - `profiles/`：提供 fail-closed 默认 profile；个人 profile 应留在私有位置。
 - `schemas/`：定义公共 JSON 契约。
-- `migrations/`：登记 state schema 迁移；v1.3 当前 schema 仍为 1，无需伪造迁移。
+- `migrations/`：登记 state schema 迁移；v1.4 当前 schema 仍为 1，无需伪造迁移。
 - `chezmoi/`：渲染被显式选择的 portable policy，不直接接管整个目录。
 - XDG 用户源：保存用户自有完整 desired file，不属于仓库或发布产物。
 - `templates/`：提供不含个人数据的可复制请求模板。
@@ -200,6 +211,7 @@ xdg:codex-environment
 - [支持矩阵](docs/support-matrix.md)
 - [状态迁移策略](docs/migrations.md)
 - [发布流程](docs/releases.md)
+- [可选外部顾问层](docs/advisors.md)
 - [可选外部研究层](docs/research.md)
 - [变更记录](CHANGELOG.md)
 - [贡献指南](CONTRIBUTING.md)

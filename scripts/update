@@ -45,22 +45,25 @@ validate_release_tree() {
     manifests/environment.json \
     manifests/compatibility.json \
     manifests/research.json \
+    manifests/advisor.json \
     migrations/registry.json \
     schemas/environment-contract.schema.json \
     schemas/plan.schema.json \
     schemas/compatibility.schema.json \
     schemas/research-contract.schema.json \
+    schemas/advisor-contract.schema.json \
     schemas/migration-registry.schema.json \
     schemas/state-metadata.schema.json \
     schemas/managed-section-ownership.schema.json \
     scripts/plan \
     scripts/lib/managed-section.sh \
-    templates/deep-research-request.md; do
+    templates/deep-research-request.md \
+    templates/advisory-request.md; do
     [ -f "$release_root/$release_file" ] &&
       [ ! -L "$release_root/$release_file" ] ||
       return 1
     case "$release_file" in
-      VERSION | templates/deep-research-request.md | scripts/plan | scripts/lib/managed-section.sh)
+      VERSION | templates/deep-research-request.md | templates/advisory-request.md | scripts/plan | scripts/lib/managed-section.sh)
         ;;
       *)
         codex_env_json_lint \
@@ -326,6 +329,154 @@ validate_release_tree() {
       .output.may_authorize_git_or_release == false
     ' "$release_root/manifests/research.json" >/dev/null ||
     return 1
+  jq -e \
+    --arg version "$release_version" '
+      .schema_version == 1 and
+      (keys | sort) == [
+        "$schema",
+        "advisor_types",
+        "authority",
+        "binding",
+        "contract_version",
+        "failure",
+        "migration",
+        "privacy",
+        "request",
+        "response",
+        "role",
+        "runtime",
+        "schema_version"
+      ] and
+      .contract_version == $version and
+      .role == "optional-external-advisor" and
+      .binding == {
+        project_label_source: "exact-local-project-label",
+        title_template: "<PROJECT_LABEL>-<ADVISOR_TYPE>",
+        title_match: "exact",
+        duplicate_policy: "conflict",
+        approximate_match_allowed: false
+      } and
+      .advisor_types == [
+        {
+          id: "requirements-architecture",
+          title_suffix: "需求与架构顾问",
+          triggers: [
+            "critical-requirement-ambiguity",
+            "cross-module-architecture",
+            "data-model-or-migration",
+            "public-interface",
+            "security-or-privacy"
+          ]
+        },
+        {
+          id: "troubleshooting",
+          title_suffix: "疑难排障顾问",
+          triggers: [
+            "multiple-plausible-root-causes",
+            "intermittent-or-timing-sensitive",
+            "device-or-environment-specific"
+          ]
+        },
+        {
+          id: "release-review",
+          title_suffix: "发布前独立复核",
+          triggers: [
+            "medium-or-high-risk-change",
+            "local-validation-complete",
+            "before-merge-or-release"
+          ]
+        }
+      ] and
+      .migration == {
+        legacy_titles: [
+          "Codex-需求与架构顾问",
+          "Codex-疑难排障顾问",
+          "Codex-发布前独立复核"
+        ],
+        policy: "migration-only-never-send",
+        rename_only: true,
+        preserve_history: true
+      } and
+      .request == {
+        template: "templates/advisory-request.md",
+        required_fields: [
+          "request-id",
+          "advisor",
+          "goal",
+          "user-intent",
+          "known-facts",
+          "assumptions",
+          "open-questions",
+          "evidence",
+          "constraints",
+          "codex-provisional-decision",
+          "requested-output"
+        ],
+        privacy_review_required: true,
+        minimum_context_required: true
+      } and
+      .response == {
+        required_fields: [
+          "request-id",
+          "conclusion",
+          "fact-assumption-boundary",
+          "risks-and-counterexamples",
+          "minimum-next-evidence",
+          "advisory-status"
+        ],
+        statuses: ["READY", "NEED_EVIDENCE", "BLOCKED"]
+      } and
+      .runtime == {
+        core_required: false,
+        execution: "outside-core",
+        implicit_network: false,
+        automatic_browser_control: false,
+        api_integration: false,
+        credentials_managed: false,
+        conversation_state_managed: false,
+        may_authorize_mutation: false
+      } and
+      .privacy == {
+        sanitization_required: true,
+        allowed_inputs: [
+          "sanitized-problem-statement",
+          "public-repository-evidence",
+          "minimal-code-excerpts",
+          "redacted-diagnostics"
+        ],
+        forbidden_inputs: [
+          "credentials",
+          "tokens",
+          "cookies",
+          "private-keys",
+          "raw-private-source",
+          "raw-logs",
+          "session-data",
+          "personal-absolute-paths"
+        ],
+        persist_raw_transcript: false,
+        persist_conversation_identifiers: false,
+        committable_outputs: [
+          "sanitized-summary",
+          "advisory-record",
+          "adr-reference"
+        ]
+      } and
+      .authority == {
+        trust_level: "advisory-only",
+        requires_local_evidence_before_request: true,
+        requires_codex_verification: true,
+        final_decision_owner: "codex-and-maintainer",
+        may_modify_local_state: false,
+        may_authorize_git_or_release: false,
+        release_gate: "project-policy-only"
+      } and
+      .failure == {
+        default_unavailable_policy: "continue-local-work",
+        project_release_gate_may_override: true
+      }
+    ' "$release_root/manifests/advisor.json" >/dev/null ||
+    return 1
   release_contract=$(
     jq -r '.contract_version' "$release_root/manifests/environment.json"
   ) || return 1
@@ -427,17 +578,20 @@ for release_side in current candidate; do
     manifests/environment.json \
     manifests/compatibility.json \
     manifests/research.json \
+    manifests/advisor.json \
     migrations/registry.json \
     schemas/environment-contract.schema.json \
     schemas/plan.schema.json \
     schemas/compatibility.schema.json \
     schemas/research-contract.schema.json \
+    schemas/advisor-contract.schema.json \
     schemas/migration-registry.schema.json \
     schemas/state-metadata.schema.json \
     schemas/managed-section-ownership.schema.json \
     scripts/plan \
     scripts/lib/managed-section.sh \
-    templates/deep-research-request.md; do
+    templates/deep-research-request.md \
+    templates/advisory-request.md; do
     release_digest=$(codex_env_sha256_file "$release_root/$release_file") ||
       codex_env_die "unable to digest update input"
     printf '%s/%s\t%s\n' \

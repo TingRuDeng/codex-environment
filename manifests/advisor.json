@@ -1,0 +1,136 @@
+{
+  "$schema": "../schemas/advisor-contract.schema.json",
+  "schema_version": 1,
+  "contract_version": "1.4.0",
+  "role": "optional-external-advisor",
+  "binding": {
+    "project_label_source": "exact-local-project-label",
+    "title_template": "<PROJECT_LABEL>-<ADVISOR_TYPE>",
+    "title_match": "exact",
+    "duplicate_policy": "conflict",
+    "approximate_match_allowed": false
+  },
+  "advisor_types": [
+    {
+      "id": "requirements-architecture",
+      "title_suffix": "需求与架构顾问",
+      "triggers": [
+        "critical-requirement-ambiguity",
+        "cross-module-architecture",
+        "data-model-or-migration",
+        "public-interface",
+        "security-or-privacy"
+      ]
+    },
+    {
+      "id": "troubleshooting",
+      "title_suffix": "疑难排障顾问",
+      "triggers": [
+        "multiple-plausible-root-causes",
+        "intermittent-or-timing-sensitive",
+        "device-or-environment-specific"
+      ]
+    },
+    {
+      "id": "release-review",
+      "title_suffix": "发布前独立复核",
+      "triggers": [
+        "medium-or-high-risk-change",
+        "local-validation-complete",
+        "before-merge-or-release"
+      ]
+    }
+  ],
+  "migration": {
+    "legacy_titles": [
+      "Codex-需求与架构顾问",
+      "Codex-疑难排障顾问",
+      "Codex-发布前独立复核"
+    ],
+    "policy": "migration-only-never-send",
+    "rename_only": true,
+    "preserve_history": true
+  },
+  "request": {
+    "template": "templates/advisory-request.md",
+    "required_fields": [
+      "request-id",
+      "advisor",
+      "goal",
+      "user-intent",
+      "known-facts",
+      "assumptions",
+      "open-questions",
+      "evidence",
+      "constraints",
+      "codex-provisional-decision",
+      "requested-output"
+    ],
+    "privacy_review_required": true,
+    "minimum_context_required": true
+  },
+  "response": {
+    "required_fields": [
+      "request-id",
+      "conclusion",
+      "fact-assumption-boundary",
+      "risks-and-counterexamples",
+      "minimum-next-evidence",
+      "advisory-status"
+    ],
+    "statuses": [
+      "READY",
+      "NEED_EVIDENCE",
+      "BLOCKED"
+    ]
+  },
+  "runtime": {
+    "core_required": false,
+    "execution": "outside-core",
+    "implicit_network": false,
+    "automatic_browser_control": false,
+    "api_integration": false,
+    "credentials_managed": false,
+    "conversation_state_managed": false,
+    "may_authorize_mutation": false
+  },
+  "privacy": {
+    "sanitization_required": true,
+    "allowed_inputs": [
+      "sanitized-problem-statement",
+      "public-repository-evidence",
+      "minimal-code-excerpts",
+      "redacted-diagnostics"
+    ],
+    "forbidden_inputs": [
+      "credentials",
+      "tokens",
+      "cookies",
+      "private-keys",
+      "raw-private-source",
+      "raw-logs",
+      "session-data",
+      "personal-absolute-paths"
+    ],
+    "persist_raw_transcript": false,
+    "persist_conversation_identifiers": false,
+    "committable_outputs": [
+      "sanitized-summary",
+      "advisory-record",
+      "adr-reference"
+    ]
+  },
+  "authority": {
+    "trust_level": "advisory-only",
+    "requires_local_evidence_before_request": true,
+    "requires_codex_verification": true,
+    "final_decision_owner": "codex-and-maintainer",
+    "may_modify_local_state": false,
+    "may_authorize_git_or_release": false,
+    "release_gate": "project-policy-only"
+  },
+  "failure": {
+    "default_unavailable_policy": "continue-local-work",
+    "project_release_gate_may_override": true
+  }
+}

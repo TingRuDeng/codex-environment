@@ -177,7 +177,7 @@ plan digest、备份 manifest 和未漂移目标全部有效。
 
 版本有三个独立轴：
 
-- tool/contract version：语义化版本，当前 `1.3.0`；
+- tool/contract version：语义化版本，当前 `1.4.0`；
 - JSON document `schema_version`：某一文档结构的版本；
 - local `state_schema_version`：本机状态布局，当前为 1。
 
@@ -187,9 +187,9 @@ plan digest、备份 manifest 和未漂移目标全部有效。
 
 ## 发布
 
-`vX.Y.Z` tag 必须与 `VERSION`、environment contract、compatibility manifest
-和 research contract 一致，并指向干净的当前 HEAD。发布门禁执行 shell/JSON
-检查、测试和 Doctor，然后从 tag tree 生成：
+`vX.Y.Z` tag 必须与 `VERSION`、environment contract、compatibility manifest、
+research contract 和 advisor contract 一致，并指向干净的当前 HEAD。发布门禁
+执行 shell/JSON 检查、测试和 Doctor，然后从 tag tree 生成：
 
 - `codex-environment-X.Y.Z.tar.gz`
 - `SHA256SUMS`
@@ -207,6 +207,8 @@ GitHub workflow 使用固定 commit SHA 的官方 checkout action，并只在 ta
   raw-copy 物化，不把个人内容带入公开 Git。
 - v1.3：为 `global-agents` 加入确定性托管区段契约和只读 marker
   识别；写入、首次认领和 ownership proof 仍未启用。
+- v1.4：加入 provider-neutral 外部顾问契约，以项目 label 精确绑定需求与架构、
+  疑难排障和发布前独立复核，provider 执行仍留在核心仓库之外。
 
 ## 项目级工具策略
 
@@ -222,6 +224,10 @@ AGENTS、`.codegraph/` 和 Stop Hook opt-in marker。检测结果不包含绝对
 项目上下文继续由 `AGENTS.md` 层级和既有 project-context-bootstrap 管理。
 
 ## 可选外部证据边界
+
+`manifests/advisor.json` 定义 provider-neutral 的顾问交换边界。顾问标题必须按
+唯一精确的项目 label 绑定，外部回复保持 `advisory-only`，provider 适配器、
+账号、会话和浏览器状态不进入核心。详见 `docs/advisors.md` 和 ADR-0008。
 
 `manifests/research.json` 定义 provider-neutral 的证据交换边界，ChatGPT Deep
 Research 是当前参考实现。只有外部证据缺口同时需要多步骤和多来源时才显式

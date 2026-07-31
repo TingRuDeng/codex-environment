@@ -1,0 +1,476 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:codex-environment:schema:advisor-contract:1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "$schema",
+    "schema_version",
+    "contract_version",
+    "role",
+    "binding",
+    "advisor_types",
+    "migration",
+    "request",
+    "response",
+    "runtime",
+    "privacy",
+    "authority",
+    "failure"
+  ],
+  "properties": {
+    "$schema": {
+      "const": "../schemas/advisor-contract.schema.json"
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "contract_version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "role": {
+      "const": "optional-external-advisor"
+    },
+    "binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "project_label_source",
+        "title_template",
+        "title_match",
+        "duplicate_policy",
+        "approximate_match_allowed"
+      ],
+      "properties": {
+        "project_label_source": {
+          "const": "exact-local-project-label"
+        },
+        "title_template": {
+          "const": "<PROJECT_LABEL>-<ADVISOR_TYPE>"
+        },
+        "title_match": {
+          "const": "exact"
+        },
+        "duplicate_policy": {
+          "const": "conflict"
+        },
+        "approximate_match_allowed": {
+          "const": false
+        }
+      }
+    },
+    "advisor_types": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "prefixItems": [
+        {
+          "$ref": "#/$defs/requirementsArchitecture"
+        },
+        {
+          "$ref": "#/$defs/troubleshooting"
+        },
+        {
+          "$ref": "#/$defs/releaseReview"
+        }
+      ],
+      "items": false
+    },
+    "migration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "legacy_titles",
+        "policy",
+        "rename_only",
+        "preserve_history"
+      ],
+      "properties": {
+        "legacy_titles": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "prefixItems": [
+            {
+              "const": "Codex-需求与架构顾问"
+            },
+            {
+              "const": "Codex-疑难排障顾问"
+            },
+            {
+              "const": "Codex-发布前独立复核"
+            }
+          ],
+          "items": false
+        },
+        "policy": {
+          "const": "migration-only-never-send"
+        },
+        "rename_only": {
+          "const": true
+        },
+        "preserve_history": {
+          "const": true
+        }
+      }
+    },
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "template",
+        "required_fields",
+        "privacy_review_required",
+        "minimum_context_required"
+      ],
+      "properties": {
+        "template": {
+          "const": "templates/advisory-request.md"
+        },
+        "required_fields": {
+          "$ref": "#/$defs/requestFields"
+        },
+        "privacy_review_required": {
+          "const": true
+        },
+        "minimum_context_required": {
+          "const": true
+        }
+      }
+    },
+    "response": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "required_fields",
+        "statuses"
+      ],
+      "properties": {
+        "required_fields": {
+          "$ref": "#/$defs/responseFields"
+        },
+        "statuses": {
+          "$ref": "#/$defs/statuses"
+        }
+      }
+    },
+    "runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "core_required",
+        "execution",
+        "implicit_network",
+        "automatic_browser_control",
+        "api_integration",
+        "credentials_managed",
+        "conversation_state_managed",
+        "may_authorize_mutation"
+      ],
+      "properties": {
+        "core_required": {
+          "const": false
+        },
+        "execution": {
+          "const": "outside-core"
+        },
+        "implicit_network": {
+          "const": false
+        },
+        "automatic_browser_control": {
+          "const": false
+        },
+        "api_integration": {
+          "const": false
+        },
+        "credentials_managed": {
+          "const": false
+        },
+        "conversation_state_managed": {
+          "const": false
+        },
+        "may_authorize_mutation": {
+          "const": false
+        }
+      }
+    },
+    "privacy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sanitization_required",
+        "allowed_inputs",
+        "forbidden_inputs",
+        "persist_raw_transcript",
+        "persist_conversation_identifiers",
+        "committable_outputs"
+      ],
+      "properties": {
+        "sanitization_required": {
+          "const": true
+        },
+        "allowed_inputs": {
+          "$ref": "#/$defs/allowedInputs"
+        },
+        "forbidden_inputs": {
+          "$ref": "#/$defs/forbiddenInputs"
+        },
+        "persist_raw_transcript": {
+          "const": false
+        },
+        "persist_conversation_identifiers": {
+          "const": false
+        },
+        "committable_outputs": {
+          "$ref": "#/$defs/committableOutputs"
+        }
+      }
+    },
+    "authority": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "trust_level",
+        "requires_local_evidence_before_request",
+        "requires_codex_verification",
+        "final_decision_owner",
+        "may_modify_local_state",
+        "may_authorize_git_or_release",
+        "release_gate"
+      ],
+      "properties": {
+        "trust_level": {
+          "const": "advisory-only"
+        },
+        "requires_local_evidence_before_request": {
+          "const": true
+        },
+        "requires_codex_verification": {
+          "const": true
+        },
+        "final_decision_owner": {
+          "const": "codex-and-maintainer"
+        },
+        "may_modify_local_state": {
+          "const": false
+        },
+        "may_authorize_git_or_release": {
+          "const": false
+        },
+        "release_gate": {
+          "const": "project-policy-only"
+        }
+      }
+    },
+    "failure": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "default_unavailable_policy",
+        "project_release_gate_may_override"
+      ],
+      "properties": {
+        "default_unavailable_policy": {
+          "const": "continue-local-work"
+        },
+        "project_release_gate_may_override": {
+          "const": true
+        }
+      }
+    }
+  },
+  "$defs": {
+    "requirementsArchitecture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title_suffix",
+        "triggers"
+      ],
+      "properties": {
+        "id": {
+          "const": "requirements-architecture"
+        },
+        "title_suffix": {
+          "const": "需求与架构顾问"
+        },
+        "triggers": {
+          "type": "array",
+          "minItems": 5,
+          "maxItems": 5,
+          "prefixItems": [
+            {
+              "const": "critical-requirement-ambiguity"
+            },
+            {
+              "const": "cross-module-architecture"
+            },
+            {
+              "const": "data-model-or-migration"
+            },
+            {
+              "const": "public-interface"
+            },
+            {
+              "const": "security-or-privacy"
+            }
+          ],
+          "items": false
+        }
+      }
+    },
+    "troubleshooting": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title_suffix",
+        "triggers"
+      ],
+      "properties": {
+        "id": {
+          "const": "troubleshooting"
+        },
+        "title_suffix": {
+          "const": "疑难排障顾问"
+        },
+        "triggers": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "prefixItems": [
+            {
+              "const": "multiple-plausible-root-causes"
+            },
+            {
+              "const": "intermittent-or-timing-sensitive"
+            },
+            {
+              "const": "device-or-environment-specific"
+            }
+          ],
+          "items": false
+        }
+      }
+    },
+    "releaseReview": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title_suffix",
+        "triggers"
+      ],
+      "properties": {
+        "id": {
+          "const": "release-review"
+        },
+        "title_suffix": {
+          "const": "发布前独立复核"
+        },
+        "triggers": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "prefixItems": [
+            {
+              "const": "medium-or-high-risk-change"
+            },
+            {
+              "const": "local-validation-complete"
+            },
+            {
+              "const": "before-merge-or-release"
+            }
+          ],
+          "items": false
+        }
+      }
+    },
+    "requestFields": {
+      "type": "array",
+      "minItems": 11,
+      "maxItems": 11,
+      "prefixItems": [
+        { "const": "request-id" },
+        { "const": "advisor" },
+        { "const": "goal" },
+        { "const": "user-intent" },
+        { "const": "known-facts" },
+        { "const": "assumptions" },
+        { "const": "open-questions" },
+        { "const": "evidence" },
+        { "const": "constraints" },
+        { "const": "codex-provisional-decision" },
+        { "const": "requested-output" }
+      ],
+      "items": false
+    },
+    "responseFields": {
+      "type": "array",
+      "minItems": 6,
+      "maxItems": 6,
+      "prefixItems": [
+        { "const": "request-id" },
+        { "const": "conclusion" },
+        { "const": "fact-assumption-boundary" },
+        { "const": "risks-and-counterexamples" },
+        { "const": "minimum-next-evidence" },
+        { "const": "advisory-status" }
+      ],
+      "items": false
+    },
+    "statuses": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "prefixItems": [
+        { "const": "READY" },
+        { "const": "NEED_EVIDENCE" },
+        { "const": "BLOCKED" }
+      ],
+      "items": false
+    },
+    "allowedInputs": {
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 4,
+      "prefixItems": [
+        { "const": "sanitized-problem-statement" },
+        { "const": "public-repository-evidence" },
+        { "const": "minimal-code-excerpts" },
+        { "const": "redacted-diagnostics" }
+      ],
+      "items": false
+    },
+    "forbiddenInputs": {
+      "type": "array",
+      "minItems": 8,
+      "maxItems": 8,
+      "prefixItems": [
+        { "const": "credentials" },
+        { "const": "tokens" },
+        { "const": "cookies" },
+        { "const": "private-keys" },
+        { "const": "raw-private-source" },
+        { "const": "raw-logs" },
+        { "const": "session-data" },
+        { "const": "personal-absolute-paths" }
+      ],
+      "items": false
+    },
+    "committableOutputs": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "prefixItems": [
+        { "const": "sanitized-summary" },
+        { "const": "advisory-record" },
+        { "const": "adr-reference" }
+      ],
+      "items": false
+    }
+  }
+}

@@ -5,6 +5,27 @@ public contract at 1.0.0.
 
 ## [Unreleased]
 
+## 1.4.0 - 2026-07-31
+
+### Added
+
+- Added a provider-neutral external advisor contract with three stable advisor
+  types, exact project-label title binding, request/response fields and offline
+  Doctor/update/release validation.
+- Added a redacted advisory request template, user-facing guidance and ADR-0008.
+
+### Changed
+
+- Replaced ambiguous global `Codex-*` advisor titles with
+  `<PROJECT_LABEL>-<ADVISOR_TYPE>`; old titles are migration-only and retain
+  their existing conversation history.
+
+### Security
+
+- Kept provider execution, network, browser control, credentials and
+  conversation state outside the core release. External advice remains
+  `advisory-only` and cannot authorize local mutation, Git or release actions.
+
 ## 1.3.0 - 2026-07-31
 
 ### Added
