@@ -104,10 +104,16 @@ while IFS='	' read -r resource_id resource_path; do
         .portable_policy.targets[];
         .id == $id and
         .path == $path and
-        .ownership == "managed"
+        (
+          .ownership == "managed" or
+          (
+            .ownership == "imported" and
+            .management_strategy == "observe-only"
+          )
+        )
       )
     ' "$ROOT/manifests/environment.json" >/dev/null ||
-    codex_env_die "rollback resource is no longer an exact managed target"
+    codex_env_die "rollback resource is no longer an exact managed or demoted imported target"
   codex_env_assert_safe_target "$resource_path" ||
     codex_env_die "rollback target is unsafe"
 done <"$RESOURCE_ROWS"

@@ -2,7 +2,7 @@
 
 面向 macOS 的开源 Codex 环境契约与安全协调工具。它把公开工具、用户选择、本机状态和敏感信息分层管理，使环境可以先观察、再计划、经明确批准后只修改已认领的目标。
 
-当前版本为 v1.0 Stable Contract：
+当前版本为 v1.1 Safe Ownership Boundary：
 
 - `inventory`、`init`、`import`、`plan`、`update --check` 和 `migrate --check` 只读；
 - `apply` 只写 profile 显式选择且 ownership 为 `managed` 的目标；
@@ -54,6 +54,16 @@ Public Tool
 ./tests/run.sh
 ```
 
+`inventory` 还会以只读方式报告可选工具（mise、direnv、Repomix、
+pre-commit/Lefthook、just/Task）的可用性，以及当前工作区是否已有项目级
+AGENTS、`.codegraph/` 索引和 Stop Hook opt-in marker。它不会安装工具、启用 Hook
+或初始化 CodeGraph，工作区 marker 检测也不会输出工作区根路径。核心工具的
+版本字符串仍来自对应命令的 `--version` 输出：
+
+```sh
+./scripts/codex-environment inventory --json
+```
+
 检查另一个已下载到本地的候选版本：
 
 ```sh
@@ -66,41 +76,28 @@ Public Tool
 
 ## 受控写入
 
-默认 profile 不选择任何目标。若要启用仓库提供的 managed 默认子代理模板，先使用自己的 profile 或示例 fixture 生成 apply 计划：
+v1.1 不提供可写的内置 portable-policy 目标。默认 profile 不选择任何目标；
+`global-agents` 因缺少语义合并器保持 `merged`，`default-agent` 因公开模板不能
+无损保留用户的模型固定、未知 TOML 键和自定义 instructions，保持
+`imported + observe-only`。
 
-```sh
-./scripts/codex-environment plan \
-  --json \
-  --for-apply \
-  --profile profiles/my-profile.json >plan.json
+即使 profile 选择 `default-agent`，plan 也只记录观测证据：
 
-plan_digest=$(jq -r '.plan_digest' plan.json)
-
-./scripts/codex-environment apply \
-  --plan plan.json \
-  --profile profiles/my-profile.json \
-  --approve "$plan_digest"
+```text
+action=import
+write_allowed=false
 ```
 
-若目标已经存在，计划会保持 `Conflict`，直到为该资源显式加入 adoption：
+`--adopt default-agent` 和对应 apply 都会 fail closed。受控事务引擎仍保留并由
+隔离测试契约覆盖，但只有未来通过 ADR 引入无损 desired-source 或 overlay
+机制后，才会重新开放内置 managed 目标。
 
-```sh
-./scripts/codex-environment plan \
-  --json \
-  --for-apply \
-  --profile profiles/my-profile.json \
-  --adopt default-agent >plan.json
-```
+v1.0 已成功写入的 `default-agent` run 仍可在目标未漂移、plan digest 与备份
+manifest 均有效时使用 v1.1 rollback 撤销。该兼容路径只恢复历史写入，不会让
+imported 目标获得新的写权限。
 
-成功运行后，CLI 会返回 `run_id`。只有目标内容仍等于该次 apply 的 digest 时，才允许回滚：
-
-```sh
-./scripts/codex-environment rollback \
-  --run RUN_ID \
-  --approve PLAN_DIGEST
-```
-
-不要把 `plan.json` 或个人 profile 默认提交到公开仓库。兼容旧入口的 `scripts/bootstrap --dry-run` 永远只读。
+不要把 `plan.json` 或个人 profile 默认提交到公开仓库。兼容旧入口的
+`scripts/bootstrap --dry-run` 永远只读。
 
 ## 本机状态
 
@@ -126,7 +123,7 @@ xdg:codex-environment
 - `manifests/`：声明产品边界、ownership、兼容范围、Skill 来源和研究边界。
 - `profiles/`：提供 fail-closed 默认 profile；个人 profile 应留在私有位置。
 - `schemas/`：定义公共 JSON 契约。
-- `migrations/`：登记 state schema 迁移；v1.0 当前 schema 为 1，无需伪造迁移。
+- `migrations/`：登记 state schema 迁移；v1.1 当前 schema 仍为 1，无需伪造迁移。
 - `chezmoi/`：渲染被显式选择的 portable policy，不直接接管整个目录。
 - `templates/`：提供不含个人数据的可复制请求模板。
 - `scripts/`：提供发现、计划、受控协调、兼容检查与发布门禁。
@@ -144,7 +141,10 @@ xdg:codex-environment
 - 个人绝对路径；
 - 整个 `~/.codex`。
 
-`~/.codex/config.toml` 当前 ownership 为 `ignored`。`~/.codex/AGENTS.md` 为 `merged`，在语义合并驱动完成前保持 `Blocked`。v1.0 唯一可写的内置目标是显式选择或 adopt 后的 `~/.codex/agents/default.toml`。
+`~/.codex/config.toml` 当前 ownership 为 `ignored`。`~/.codex/AGENTS.md` 为
+`merged`，在语义合并驱动完成前保持 `Blocked`。
+`~/.codex/agents/default.toml` 为 `imported + observe-only`；v1.1 没有可写的
+内置目标。
 
 ## 文档
 

@@ -3,6 +3,25 @@
 All notable changes follow semantic versioning. The project starts its stable
 public contract at 1.0.0.
 
+## 1.1.0 - 2026-07-31
+
+### Changed
+
+- Demoted the built-in `default-agent` target to `imported + observe-only`
+  because the public template cannot losslessly preserve user model pins,
+  unknown TOML keys, or custom instructions.
+- Kept the controlled transaction engine covered by an isolated managed test
+  contract while exposing no writable built-in target.
+- Preserved rollback for valid, non-drifted v1.0 `default-agent` runs after the
+  target ownership demotion.
+- Added metadata-only inventory evidence for optional project tools, project
+  context, existing CodeGraph indexes, and explicit Stop Hook opt-in markers.
+
+### Security
+
+- `--adopt default-agent` and apply plans targeting the built-in default agent
+  now fail closed and leave user-owned content byte-for-byte unchanged.
+
 ## 1.0.0 - 2026-07-30
 
 ### Added

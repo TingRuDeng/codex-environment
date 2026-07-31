@@ -26,12 +26,18 @@
 - 本机 observed inventory、备份和锁文件；
 - 能识别个人机器的绝对路径。
 
-v1.0 的 `init`、`import`、`plan`、`inventory`、`doctor`、`audit`、`update --check` 和 `migrate --check` 只读。`apply` 与 `rollback` 只能修改 profile 显式选择、environment manifest 标记为 `managed` 的目标，以及本机 XDG state。
+v1.1 的 `init`、`import`、`plan`、`inventory`、`doctor`、`audit`、
+`update --check` 和 `migrate --check` 只读。`apply` 只能修改 profile 显式选择且
+environment manifest 标记为 `managed` 的目标，以及本机 XDG state。`rollback`
+通常遵守相同边界；唯一例外是撤销历史 managed run 时，同 ID、同路径的目标已
+降级为 `imported + observe-only`。该路径仍要求有效 plan digest、备份 manifest、
+未漂移目标和安全路径，不能创建新的 imported 写入计划。
 
 以下行为应作为安全漏洞报告：
 
 - 未经精确 plan digest 批准发生写入；
-- stale plan、未 adopt 的既有文件、`merged`/`ignored` 路径仍被覆盖；
+- stale plan、未 adopt 的既有文件、`merged`/`ignored` 路径或非历史恢复场景的
+  `imported` 路径仍被覆盖；
 - 符号链接或非普通文件导致 `~/.codex` 或 state 边界外写入；
 - 备份未成功持久化即修改目标；
 - rollback 覆盖 apply 后已经漂移的用户内容；

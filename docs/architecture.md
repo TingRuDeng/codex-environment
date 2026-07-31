@@ -112,7 +112,10 @@ ownership 为 `merged`。现有 chezmoi 文件只是候选 source；在语义合
 
 ### `~/.codex/agents/default.toml`
 
-ownership 为 `managed`，是 v1.0 唯一可写的内置目标。缺失文件可在明确计划后创建；既有普通文件必须逐项 `--adopt`。符号链接与非普通文件始终拒绝。
+ownership 为 `imported`，management strategy 为 `observe-only`。公开模板不能
+无损表达用户已有的模型固定、未知 TOML 键和自定义 instructions，因此 v1.1
+只记录观测证据，不允许 `--adopt` 或 apply。符号链接与非普通文件仍作为不安全
+输入报告，绝不跟随或改写。
 
 ### `~/.codex/config.toml`
 
@@ -153,7 +156,12 @@ validate contract and approved plan
 
 失败时只回滚已经由本次 run 写入、且当前 digest 仍等于 applied digest 的 managed 目标。手工 rollback 也要求原 plan digest 和未漂移目标，因此不会覆盖 apply 后的用户编辑。
 
-POSIX shell 事务不是文件系统级 ACID。它不能消除恶意同用户进程在路径检查与 rename 之间制造的竞争，也不能让多个文件同时提交。独占工具锁、重复检查、原子单文件替换、run journal 和不可变备份用于缩小并暴露这一风险；当前写集合仅有一个内置 managed 目标。
+POSIX shell 事务不是文件系统级 ACID。它不能消除恶意同用户进程在路径检查与 rename 之间制造的竞争，也不能让多个文件同时提交。独占工具锁、重复检查、原子单文件替换、run journal 和不可变备份用于缩小并暴露这一风险。v1.1 不暴露内置 managed 目标；事务实现继续由隔离的 managed fixture 验证，等待未来无损 desired-source 或 overlay 契约。
+
+v1.0 已成功写入、且尚未回滚的 `default-agent` run 可以通过 v1.1 rollback
+恢复。兼容检查仍要求当前 manifest 中存在同 ID、同路径的
+`imported + observe-only` 目标，且原 plan digest、备份 manifest 和未漂移目标
+全部有效。该路径只撤销历史写入，不能创建新的 imported mutation。
 
 回滚允许从 `rollback_failed` 重试，并把已经恢复到 pre-digest/pre-mode 的资源视为幂等完成。工具不会自动清除进程崩溃后遗留的 lock；`owner.json` 记录 PID、run 和时间，必须人工确认进程已退出后再处置。
 
@@ -161,7 +169,7 @@ POSIX shell 事务不是文件系统级 ACID。它不能消除恶意同用户进
 
 版本有三个独立轴：
 
-- tool/contract version：语义化版本，当前 `1.0.0`；
+- tool/contract version：语义化版本，当前 `1.1.0`；
 - JSON document `schema_version`：某一文档结构的版本；
 - local `state_schema_version`：本机状态布局，当前为 1。
 
@@ -185,10 +193,19 @@ GitHub workflow 使用固定 commit SHA 的官方 checkout action，并只在 ta
 - v0.1：Safe Observer，建立 plan/ownership/condition/provenance/explain 契约。
 - v0.2：Controlled Reconciler，开放 managed-only apply、backup 和 rollback。
 - v1.0：稳定公共契约、state 兼容检查、只读 update 检查和可验证发布工程。
+- v1.1：将不能无损通用化的 `default-agent` 降级为只观测，并保留 v1.0 历史
+  run 的受限 rollback 兼容路径。
 
 ## 项目级工具策略
 
 mise、direnv、Repomix、pre-commit/Lefthook 和 just/Task 都不是核心运行时。它们只能作为可选检测、证据打包或仓库局部开发工具，不能形成第二套环境真相。
+
+`inventory` 只报告这些可选命令是否可用，并报告当前工作区根目录是否已有
+AGENTS、`.codegraph/` 和 Stop Hook opt-in marker。检测结果不包含绝对路径，
+不会安装工具、启用 Hook 或自动执行 `codegraph init`。CodeGraph 的 MCP/runtime
+可用性仍由宿主会话决定，不能从 `.codegraph/` 目录单独推断。可选工具探测只
+查询命令是否存在，不执行这些命令；核心工具版本仍通过既有 `--version` 探针
+采集，因此 inventory 应只在用户信任的 PATH 中运行。
 
 项目上下文继续由 `AGENTS.md` 层级和既有 project-context-bootstrap 管理。
 
