@@ -20,16 +20,161 @@
       "const": "observed"
     },
     "platform": {
-      "type": "object"
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "os",
+        "version",
+        "build",
+        "architecture"
+      ],
+      "properties": {
+        "os": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "build": {
+          "type": "string"
+        },
+        "architecture": {
+          "type": "string"
+        }
+      }
     },
     "tools": {
-      "type": "object"
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "brew",
+        "codex",
+        "git",
+        "jq",
+        "chezmoi",
+        "ripgrep"
+      ],
+      "properties": {
+        "brew": {
+          "type": "string"
+        },
+        "codex": {
+          "type": "string"
+        },
+        "git": {
+          "type": "string"
+        },
+        "jq": {
+          "type": "string"
+        },
+        "chezmoi": {
+          "type": "string"
+        },
+        "ripgrep": {
+          "type": "string"
+        },
+        "optional": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "direnv",
+            "mise",
+            "repomix",
+            "pre_commit",
+            "lefthook",
+            "just",
+            "task"
+          ],
+          "properties": {
+            "direnv": {
+              "$ref": "#/$defs/availability"
+            },
+            "mise": {
+              "$ref": "#/$defs/availability"
+            },
+            "repomix": {
+              "$ref": "#/$defs/availability"
+            },
+            "pre_commit": {
+              "$ref": "#/$defs/availability"
+            },
+            "lefthook": {
+              "$ref": "#/$defs/availability"
+            },
+            "just": {
+              "$ref": "#/$defs/availability"
+            },
+            "task": {
+              "$ref": "#/$defs/availability"
+            }
+          }
+        }
+      }
     },
     "codex": {
-      "type": "object"
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "config_present",
+        "global_agents_present"
+      ],
+      "properties": {
+        "config_present": {
+          "type": "boolean"
+        },
+        "global_agents_present": {
+          "type": "boolean"
+        },
+        "project_context_bootstrap_skill_present": {
+          "type": "boolean"
+        },
+        "workspace": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "git_repository",
+            "project_agents_present",
+            "codegraph_index_present",
+            "codegraph_auto_init",
+            "stop_validation_opt_in"
+          ],
+          "properties": {
+            "git_repository": {
+              "type": "boolean"
+            },
+            "project_agents_present": {
+              "type": "boolean"
+            },
+            "codegraph_index_present": {
+              "type": "boolean"
+            },
+            "codegraph_auto_init": {
+              "const": false
+            },
+            "stop_validation_opt_in": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
     },
     "skills": {
-      "type": "object"
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "codex_root_count",
+        "agents_root_count"
+      ],
+      "properties": {
+        "codex_root_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "agents_root_count": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
     },
     "observed_state": {
       "type": "object",
@@ -46,6 +191,14 @@
           "const": false
         }
       }
+    }
+  },
+  "$defs": {
+    "availability": {
+      "enum": [
+        "available",
+        "missing"
+      ]
     }
   }
 }

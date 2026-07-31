@@ -1,7 +1,7 @@
 {
   "$schema": "../schemas/environment-contract.schema.json",
   "schema_version": 1,
-  "contract_version": "1.0.0",
+  "contract_version": "1.1.0",
   "platform": {
     "os": "darwin",
     "architectures": [
@@ -79,10 +79,10 @@
         "id": "default-agent",
         "path": "~/.codex/agents/default.toml",
         "source": "dot_codex/agents/default.toml.tmpl",
-        "ownership": "managed",
+        "ownership": "imported",
         "activation": "opt-in",
         "materializer": "chezmoi",
-        "management_strategy": "replace-after-adoption"
+        "management_strategy": "observe-only"
       }
     ]
   },

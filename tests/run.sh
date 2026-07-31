@@ -30,7 +30,7 @@ pass "doctor validates the pre-jq bootstrap path with plutil"
 
 jq -e '
   .schema_version == 1 and
-  .contract_version == "1.0.0" and
+  .contract_version == "1.1.0" and
   .role == "optional-external-evidence" and
   .research_method.reference_implementation == "chatgpt-deep-research" and
   .runtime.core_required == false and
@@ -82,12 +82,91 @@ printf '%s\n' "$inventory_json" | jq -e '
   .schema_version == 1 and
   .mode == "observed" and
   (.platform.architecture | type == "string") and
+  all(.tools.optional[]; . == "available" or . == "missing") and
+  (.codex.project_context_bootstrap_skill_present | type == "boolean") and
+  (.codex.workspace.git_repository | type == "boolean") and
+  (.codex.workspace.project_agents_present | type == "boolean") and
+  (.codex.workspace.codegraph_index_present | type == "boolean") and
+  .codex.workspace.codegraph_auto_init == false and
+  (.codex.workspace.stop_validation_opt_in | type == "boolean") and
   (.skills.codex_root_count | type == "number") and
   .observed_state.reference == "xdg:codex-environment" and
   .observed_state.created == false and
   (has("observed_state_dir") | not)
 ' >/dev/null
 pass "inventory emits valid metadata-only JSON"
+
+jq -e '
+  .properties.platform.additionalProperties == false and
+  .properties.skills.additionalProperties == false and
+  (.properties.tools.required | index("optional") | not) and
+  (.properties.codex.required |
+    index("project_context_bootstrap_skill_present") | not) and
+  (.properties.codex.required | index("workspace") | not)
+' "$ROOT/schemas/inventory.schema.json" >/dev/null ||
+  fail "inventory schema does not preserve additive v1 compatibility"
+pass "inventory schema keeps new capability evidence optional for v1 readers"
+
+mkdir -p \
+  "$TEST_TMP/optional-bin" \
+  "$TEST_TMP/capability-home/.codex/skills/project-context-bootstrap" \
+  "$TEST_TMP/capability-workspace/.codegraph" \
+  "$TEST_TMP/capability-workspace/.codex" \
+  "$TEST_TMP/capability-override-workspace"
+printf '%s\n' \
+  '#!/bin/sh' \
+  ': >"${OPTIONAL_PROBE_MARKER:?}"' \
+  >"$TEST_TMP/optional-bin/direnv"
+chmod +x "$TEST_TMP/optional-bin/direnv"
+: >"$TEST_TMP/capability-workspace/AGENTS.md"
+: >"$TEST_TMP/capability-workspace/.codex/stop-validation"
+: >"$TEST_TMP/capability-override-workspace/AGENTS.override.md"
+capability_inventory_json=$(
+  cd "$TEST_TMP/capability-workspace"
+  HOME="$TEST_TMP/capability-home" \
+    XDG_STATE_HOME="$TEST_TMP/state" \
+    XDG_CONFIG_HOME="$TEST_TMP/config" \
+    XDG_CACHE_HOME="$TEST_TMP/cache" \
+    TMPDIR="$TEST_TMP/tmp" \
+    GIT_CEILING_DIRECTORIES="$TEST_TMP" \
+    OPTIONAL_PROBE_MARKER="$TEST_TMP/optional-probe-executed" \
+    PATH="$TEST_TMP/optional-bin:$PATH" \
+    "$ROOT/scripts/inventory" --json
+)
+printf '%s\n' "$capability_inventory_json" | jq -e '
+  .tools.optional.direnv == "available" and
+  .codex.project_context_bootstrap_skill_present == true and
+  .codex.workspace.git_repository == false and
+  .codex.workspace.project_agents_present == true and
+  .codex.workspace.codegraph_index_present == true and
+  .codex.workspace.codegraph_auto_init == false and
+  .codex.workspace.stop_validation_opt_in == true
+' >/dev/null || fail "inventory did not report optional capability evidence"
+printf '%s\n' "$capability_inventory_json" | grep -E '/Users/|/Volumes/' >/dev/null 2>&1 &&
+  fail "inventory leaked an absolute machine path"
+[ ! -e "$TEST_TMP/optional-probe-executed" ] ||
+  fail "inventory executed an optional tool while probing availability"
+
+override_inventory_json=$(
+  cd "$TEST_TMP/capability-override-workspace"
+  HOME="$TEST_TMP/capability-home" \
+    XDG_STATE_HOME="$TEST_TMP/state" \
+    XDG_CONFIG_HOME="$TEST_TMP/config" \
+    XDG_CACHE_HOME="$TEST_TMP/cache" \
+    TMPDIR="$TEST_TMP/tmp" \
+    GIT_CEILING_DIRECTORIES="$TEST_TMP" \
+    OPTIONAL_PROBE_MARKER="$TEST_TMP/optional-probe-executed" \
+    PATH="$TEST_TMP/optional-bin:$PATH" \
+    "$ROOT/scripts/inventory" --json
+)
+printf '%s\n' "$override_inventory_json" | jq -e '
+  .codex.workspace.project_agents_present == true and
+  .codex.workspace.codegraph_index_present == false and
+  .codex.workspace.stop_validation_opt_in == false
+' >/dev/null || fail "inventory did not distinguish optional workspace markers"
+[ ! -e "$TEST_TMP/optional-probe-executed" ] ||
+  fail "inventory executed an optional tool in the override-only case"
+pass "inventory reports optional tools and workspace opt-ins without mutation"
 
 "$ROOT/scripts/skill-audit" >/dev/null
 pass "skill audit accepts audit-mode manifest"
@@ -150,11 +229,16 @@ enabled_plan_json=$(
 )
 printf '%s\n' "$enabled_plan_json" | jq -e '
   .summary.blocked == 0 and
-  .summary.missing == 1 and
   any(.resources[]; .id == "global-agents" and .condition == "Ready") and
-  any(.resources[]; .ownership == "managed" and .condition == "Missing")
+  any(.resources[];
+    .id == "default-agent" and
+    .ownership == "imported" and
+    .action == "import" and
+    .condition == "Drifted" and
+    .write_allowed == false
+  )
 ' >/dev/null || fail "enabled profile did not expose ownership blockers"
-pass "plan selects only explicitly enabled managed targets"
+pass "selected user-owned default agent remains imported and read-only"
 
 merged_plan_json=$(
   HOME="$TEST_TMP/home" \
@@ -263,6 +347,93 @@ digest_file() {
   fi
 }
 
+IMPORTED_CASE="$TEST_TMP/v11-imported-default-agent"
+mkdir -p \
+  "$IMPORTED_CASE/home/.codex/agents" \
+  "$IMPORTED_CASE/state" \
+  "$IMPORTED_CASE/config" \
+  "$IMPORTED_CASE/cache" \
+  "$IMPORTED_CASE/tmp"
+printf '%s\n' \
+  'model = "user-model"' \
+  'model_reasoning_effort = "low"' \
+  'developer_instructions = "preserve user instructions"' \
+  >"$IMPORTED_CASE/home/.codex/agents/default.toml"
+cp "$IMPORTED_CASE/home/.codex/agents/default.toml" \
+  "$IMPORTED_CASE/default.toml.before"
+IMPORTED_PLAN="$IMPORTED_CASE/plan.json"
+HOME="$IMPORTED_CASE/home" \
+  XDG_STATE_HOME="$IMPORTED_CASE/state" \
+  XDG_CONFIG_HOME="$IMPORTED_CASE/config" \
+  XDG_CACHE_HOME="$IMPORTED_CASE/cache" \
+  TMPDIR="$IMPORTED_CASE/tmp" \
+  "$ROOT/scripts/plan" --json --for-apply \
+  --profile "$ROOT/tests/fixtures/enabled-profile.json" >"$IMPORTED_PLAN"
+IMPORTED_DIGEST=$(jq -r '.plan_digest' "$IMPORTED_PLAN")
+jq -e '
+  .mode == "apply" and
+  .mutations.allowed == false and
+  any(.resources[];
+    .id == "default-agent" and
+    .ownership == "imported" and
+    .action == "import" and
+    .write_allowed == false
+  )
+' "$IMPORTED_PLAN" >/dev/null ||
+  fail "imported default agent produced a writable plan"
+if HOME="$IMPORTED_CASE/home" \
+  XDG_STATE_HOME="$IMPORTED_CASE/state" \
+  XDG_CONFIG_HOME="$IMPORTED_CASE/config" \
+  XDG_CACHE_HOME="$IMPORTED_CASE/cache" \
+  TMPDIR="$IMPORTED_CASE/tmp" \
+  "$ROOT/scripts/plan" --json --for-apply \
+  --profile "$ROOT/tests/fixtures/enabled-profile.json" \
+  --adopt default-agent >/dev/null 2>&1; then
+  fail "imported default agent accepted adoption"
+fi
+if HOME="$IMPORTED_CASE/home" \
+  XDG_STATE_HOME="$IMPORTED_CASE/state" \
+  XDG_CONFIG_HOME="$IMPORTED_CASE/config" \
+  XDG_CACHE_HOME="$IMPORTED_CASE/cache" \
+  TMPDIR="$IMPORTED_CASE/tmp" \
+  "$ROOT/scripts/apply" \
+  --plan "$IMPORTED_PLAN" \
+  --profile "$ROOT/tests/fixtures/enabled-profile.json" \
+  --approve "$IMPORTED_DIGEST" >/dev/null 2>&1; then
+  fail "apply accepted an imported default agent"
+fi
+cmp "$IMPORTED_CASE/default.toml.before" \
+  "$IMPORTED_CASE/home/.codex/agents/default.toml" >/dev/null ||
+  fail "imported default agent content changed"
+[ ! -e "$IMPORTED_CASE/state/codex-environment" ] ||
+  fail "denied imported apply created local state"
+pass "imported default agent rejects adopt and apply without changing user content"
+
+TRANSACTION_ROOT="$TEST_TMP/managed-contract-root"
+mkdir -p "$TRANSACTION_ROOT"
+cp -R \
+  "$ROOT/scripts" \
+  "$ROOT/manifests" \
+  "$ROOT/schemas" \
+  "$ROOT/migrations" \
+  "$ROOT/chezmoi" \
+  "$TRANSACTION_ROOT/"
+cp "$ROOT/VERSION" "$ROOT/Brewfile" "$TRANSACTION_ROOT/"
+jq '
+  (.portable_policy.targets[] | select(.id == "default-agent")) |=
+    (
+      .ownership = "managed" |
+      .management_strategy = "replace-after-adoption"
+    )
+' "$ROOT/manifests/environment.json" \
+  >"$TRANSACTION_ROOT/manifests/environment.managed.json"
+mv "$TRANSACTION_ROOT/manifests/environment.managed.json" \
+  "$TRANSACTION_ROOT/manifests/environment.json"
+TRANSACTION_PLAN="$TRANSACTION_ROOT/scripts/plan"
+TRANSACTION_APPLY="$TRANSACTION_ROOT/scripts/apply"
+TRANSACTION_CLI="$TRANSACTION_ROOT/scripts/codex-environment"
+TRANSACTION_ROLLBACK="$TRANSACTION_ROOT/scripts/rollback"
+
 SUCCESS_CASE="$TEST_TMP/v02-success"
 mkdir -p \
   "$SUCCESS_CASE/home" \
@@ -277,7 +448,7 @@ HOME="$SUCCESS_CASE/home" \
   XDG_CACHE_HOME="$SUCCESS_CASE/cache" \
   TMPDIR="$SUCCESS_CASE/tmp" \
   CODEX_ENV_CHEZMOI_BIN="$ROOT/tests/fixtures/bin/chezmoi" \
-  "$ROOT/scripts/plan" --json --for-apply \
+  "$TRANSACTION_PLAN" --json --for-apply \
   --profile "$ROOT/tests/fixtures/enabled-profile.json" >"$SUCCESS_PLAN"
 SUCCESS_DIGEST=$(jq -r '.plan_digest' "$SUCCESS_PLAN")
 jq -e '
@@ -300,7 +471,7 @@ HOME="$SUCCESS_CASE/home" \
   TMPDIR="$SUCCESS_CASE/tmp" \
   CODEX_ENV_CHEZMOI_BIN="$ROOT/tests/fixtures/bin/chezmoi" \
   CODEX_ENV_DOCTOR_BIN=/usr/bin/true \
-  "$ROOT/scripts/codex-environment" apply \
+  "$TRANSACTION_CLI" apply \
   --plan "$SUCCESS_PLAN" \
   --profile "$ROOT/tests/fixtures/enabled-profile.json" \
   --approve "$SUCCESS_DIGEST" >/dev/null
@@ -328,7 +499,7 @@ jq -e '
 jq -e '
   .schema_version == 1 and
   .state_schema_version == 1 and
-  .created_by_version == "1.0.0"
+  .created_by_version == "1.1.0"
 ' "$SUCCESS_STATE/state-metadata.json" >/dev/null ||
   fail "successful apply did not record state compatibility metadata"
 jq -e '
@@ -362,7 +533,7 @@ HOME="$LOCK_CASE/home" \
   XDG_CACHE_HOME="$LOCK_CASE/cache" \
   TMPDIR="$LOCK_CASE/tmp" \
   CODEX_ENV_CHEZMOI_BIN="$ROOT/tests/fixtures/bin/chezmoi" \
-  "$ROOT/scripts/plan" --json --for-apply \
+  "$TRANSACTION_PLAN" --json --for-apply \
   --profile "$ROOT/tests/fixtures/enabled-profile.json" >"$LOCK_PLAN"
 LOCK_DIGEST=$(jq -r '.plan_digest' "$LOCK_PLAN")
 if HOME="$LOCK_CASE/home" \
@@ -372,7 +543,7 @@ if HOME="$LOCK_CASE/home" \
   TMPDIR="$LOCK_CASE/tmp" \
   CODEX_ENV_CHEZMOI_BIN="$ROOT/tests/fixtures/bin/chezmoi" \
   CODEX_ENV_DOCTOR_BIN=/usr/bin/true \
-  "$ROOT/scripts/apply" --plan "$LOCK_PLAN" \
+  "$TRANSACTION_APPLY" --plan "$LOCK_PLAN" \
   --profile "$ROOT/tests/fixtures/enabled-profile.json" \
   --approve "$LOCK_DIGEST" >/dev/null 2>&1; then
   fail "apply ignored an existing exclusive lock"
@@ -397,7 +568,7 @@ HOME="$STALE_CASE/home" \
   XDG_CACHE_HOME="$STALE_CASE/cache" \
   TMPDIR="$STALE_CASE/tmp" \
   CODEX_ENV_CHEZMOI_BIN="$ROOT/tests/fixtures/bin/chezmoi" \
-  "$ROOT/scripts/plan" --json --for-apply \
+  "$TRANSACTION_PLAN" --json --for-apply \
   --profile "$ROOT/tests/fixtures/enabled-profile.json" >"$STALE_PLAN"
 STALE_DIGEST=$(jq -r '.plan_digest' "$STALE_PLAN")
 mkdir -p "$STALE_CASE/home/.codex/agents"
@@ -409,7 +580,7 @@ if HOME="$STALE_CASE/home" \
   TMPDIR="$STALE_CASE/tmp" \
   CODEX_ENV_CHEZMOI_BIN="$ROOT/tests/fixtures/bin/chezmoi" \
   CODEX_ENV_DOCTOR_BIN=/usr/bin/true \
-  "$ROOT/scripts/apply" --plan "$STALE_PLAN" \
+  "$TRANSACTION_APPLY" --plan "$STALE_PLAN" \
   --profile "$ROOT/tests/fixtures/enabled-profile.json" \
   --approve "$STALE_DIGEST" >/dev/null 2>&1; then
   fail "apply accepted a stale observation"
@@ -438,7 +609,7 @@ HOME="$MERGED_CASE/home" \
   XDG_CACHE_HOME="$MERGED_CASE/cache" \
   TMPDIR="$MERGED_CASE/tmp" \
   CODEX_ENV_CHEZMOI_BIN="$ROOT/tests/fixtures/bin/chezmoi" \
-  "$ROOT/scripts/plan" --json --for-apply \
+  "$TRANSACTION_PLAN" --json --for-apply \
   --profile "$ROOT/tests/fixtures/merged-profile.json" >"$MERGED_PLAN"
 MERGED_DIGEST=$(jq -r '.plan_digest' "$MERGED_PLAN")
 jq -e '
@@ -481,7 +652,7 @@ HOME="$SYMLINK_CASE/home" \
   XDG_CACHE_HOME="$SYMLINK_CASE/cache" \
   TMPDIR="$SYMLINK_CASE/tmp" \
   CODEX_ENV_CHEZMOI_BIN="$ROOT/tests/fixtures/bin/chezmoi" \
-  "$ROOT/scripts/plan" --json --for-apply \
+  "$TRANSACTION_PLAN" --json --for-apply \
   --profile "$ROOT/tests/fixtures/enabled-profile.json" \
   --adopt default-agent >"$SYMLINK_PLAN"
 SYMLINK_DIGEST=$(jq -r '.plan_digest' "$SYMLINK_PLAN")
@@ -499,7 +670,7 @@ if HOME="$SYMLINK_CASE/home" \
   XDG_CACHE_HOME="$SYMLINK_CASE/cache" \
   TMPDIR="$SYMLINK_CASE/tmp" \
   CODEX_ENV_CHEZMOI_BIN="$ROOT/tests/fixtures/bin/chezmoi" \
-  "$ROOT/scripts/apply" --plan "$SYMLINK_PLAN" \
+  "$TRANSACTION_APPLY" --plan "$SYMLINK_PLAN" \
   --profile "$ROOT/tests/fixtures/enabled-profile.json" \
   --approve "$SYMLINK_DIGEST" >/dev/null 2>&1; then
   fail "apply accepted a symbolic-link target"
@@ -526,7 +697,7 @@ HOME="$ADOPT_CASE/home" \
   XDG_CACHE_HOME="$ADOPT_CASE/cache" \
   TMPDIR="$ADOPT_CASE/tmp" \
   CODEX_ENV_CHEZMOI_BIN="$ROOT/tests/fixtures/bin/chezmoi" \
-  "$ROOT/scripts/plan" --json --for-apply \
+  "$TRANSACTION_PLAN" --json --for-apply \
   --profile "$ROOT/tests/fixtures/enabled-profile.json" \
   --adopt default-agent >"$ADOPT_PLAN"
 ADOPT_DIGEST=$(jq -r '.plan_digest' "$ADOPT_PLAN")
@@ -546,7 +717,7 @@ HOME="$ADOPT_CASE/home" \
   TMPDIR="$ADOPT_CASE/tmp" \
   CODEX_ENV_CHEZMOI_BIN="$ROOT/tests/fixtures/bin/chezmoi" \
   CODEX_ENV_DOCTOR_BIN=/usr/bin/true \
-  "$ROOT/scripts/apply" --plan "$ADOPT_PLAN" \
+  "$TRANSACTION_APPLY" --plan "$ADOPT_PLAN" \
   --profile "$ROOT/tests/fixtures/enabled-profile.json" \
   --approve "$ADOPT_DIGEST" >/dev/null
 ADOPT_STATE="$ADOPT_CASE/state/codex-environment"
@@ -560,6 +731,15 @@ jq -e '
   .resources[0].backup_file == "files/default-agent"
 ' "$ADOPT_STATE/backups/$ADOPT_RUN_ID/manifest.json" >/dev/null ||
   fail "adoption backup metadata is incomplete"
+jq -e '
+  any(.portable_policy.targets[];
+    .id == "default-agent" and
+    .path == "~/.codex/agents/default.toml" and
+    .ownership == "imported" and
+    .management_strategy == "observe-only"
+  )
+' "$ROOT/manifests/environment.json" >/dev/null ||
+  fail "rollback compatibility test is not using the demoted public target"
 HOME="$ADOPT_CASE/home" \
   XDG_STATE_HOME="$ADOPT_CASE/state" \
   XDG_CONFIG_HOME="$ADOPT_CASE/config" \
@@ -577,7 +757,7 @@ jq -e '.status == "rolled_back"' \
   fail "manual rollback state was not recorded"
 [ ! -e "$ADOPT_STATE/last-success.json" ] ||
   fail "manual rollback left a stale last-success pointer"
-pass "explicit adoption is backed up and manually reversible"
+pass "demoted managed target remains backed up and reversible after ownership changes"
 
 RETRY_CASE="$TEST_TMP/v02-rollback-retry"
 RETRY_RUN_ID=20260730T000000Z-1-aaaaaaaaaaaa
@@ -674,7 +854,7 @@ HOME="$DRIFT_CASE/home" \
   XDG_CACHE_HOME="$DRIFT_CASE/cache" \
   TMPDIR="$DRIFT_CASE/tmp" \
   CODEX_ENV_CHEZMOI_BIN="$ROOT/tests/fixtures/bin/chezmoi" \
-  "$ROOT/scripts/plan" --json --for-apply \
+  "$TRANSACTION_PLAN" --json --for-apply \
   --profile "$ROOT/tests/fixtures/enabled-profile.json" >"$DRIFT_PLAN"
 DRIFT_DIGEST=$(jq -r '.plan_digest' "$DRIFT_PLAN")
 HOME="$DRIFT_CASE/home" \
@@ -684,7 +864,7 @@ HOME="$DRIFT_CASE/home" \
   TMPDIR="$DRIFT_CASE/tmp" \
   CODEX_ENV_CHEZMOI_BIN="$ROOT/tests/fixtures/bin/chezmoi" \
   CODEX_ENV_DOCTOR_BIN=/usr/bin/true \
-  "$ROOT/scripts/apply" --plan "$DRIFT_PLAN" \
+  "$TRANSACTION_APPLY" --plan "$DRIFT_PLAN" \
   --profile "$ROOT/tests/fixtures/enabled-profile.json" \
   --approve "$DRIFT_DIGEST" >/dev/null
 DRIFT_STATE="$DRIFT_CASE/state/codex-environment"
@@ -696,7 +876,7 @@ if HOME="$DRIFT_CASE/home" \
   XDG_CONFIG_HOME="$DRIFT_CASE/config" \
   XDG_CACHE_HOME="$DRIFT_CASE/cache" \
   TMPDIR="$DRIFT_CASE/tmp" \
-  "$ROOT/scripts/rollback" --run "$DRIFT_RUN_ID" \
+  "$TRANSACTION_ROLLBACK" --run "$DRIFT_RUN_ID" \
   --approve "$DRIFT_DIGEST" >/dev/null 2>&1; then
   fail "rollback overwrote a drifted target"
 fi
@@ -712,7 +892,7 @@ HOME="$DRIFT_CASE/home" \
   XDG_CONFIG_HOME="$DRIFT_CASE/config" \
   XDG_CACHE_HOME="$DRIFT_CASE/cache" \
   TMPDIR="$DRIFT_CASE/tmp" \
-  "$ROOT/scripts/rollback" --run "$DRIFT_RUN_ID" \
+  "$TRANSACTION_ROLLBACK" --run "$DRIFT_RUN_ID" \
   --approve "$DRIFT_DIGEST" >/dev/null
 [ ! -e "$DRIFT_CASE/home/.codex/agents/default.toml" ] ||
   fail "retryable rollback did not restore the pre-apply missing state"
@@ -737,7 +917,7 @@ HOME="$AUTO_CASE/home" \
   XDG_CACHE_HOME="$AUTO_CASE/cache" \
   TMPDIR="$AUTO_CASE/tmp" \
   CODEX_ENV_CHEZMOI_BIN="$ROOT/tests/fixtures/bin/chezmoi" \
-  "$ROOT/scripts/plan" --json --for-apply \
+  "$TRANSACTION_PLAN" --json --for-apply \
   --profile "$ROOT/tests/fixtures/enabled-profile.json" \
   --adopt default-agent >"$AUTO_PLAN"
 AUTO_DIGEST=$(jq -r '.plan_digest' "$AUTO_PLAN")
@@ -748,7 +928,7 @@ if HOME="$AUTO_CASE/home" \
   TMPDIR="$AUTO_CASE/tmp" \
   CODEX_ENV_CHEZMOI_BIN="$ROOT/tests/fixtures/bin/chezmoi" \
   CODEX_ENV_DOCTOR_BIN=/usr/bin/false \
-  "$ROOT/scripts/apply" --plan "$AUTO_PLAN" \
+  "$TRANSACTION_APPLY" --plan "$AUTO_PLAN" \
   --profile "$ROOT/tests/fixtures/enabled-profile.json" \
   --approve "$AUTO_DIGEST" >/dev/null 2>&1; then
   fail "apply reported success after post-apply doctor failure"
@@ -801,8 +981,8 @@ V10_UPDATE=$(
 )
 printf '%s\n' "$V10_UPDATE" | jq -e '
   .mode == "read-only" and
-  .current.version == "1.0.0" and
-  .candidate.version == "1.0.0" and
+  .current.version == "1.1.0" and
+  .candidate.version == "1.1.0" and
   .condition == "Ready" and
   .action == "none" and
   .state.compatible == true and
@@ -853,20 +1033,20 @@ for candidate_schema in \
   cp "$ROOT/schemas/$candidate_schema" \
     "$CANDIDATE/schemas/$candidate_schema"
 done
-printf '1.1.0\n' >"$CANDIDATE/VERSION"
-jq '.contract_version = "1.1.0"' \
+printf '1.2.0\n' >"$CANDIDATE/VERSION"
+jq '.contract_version = "1.2.0"' \
   "$CANDIDATE/manifests/environment.json" \
   >"$CANDIDATE/manifests/environment.next.json"
 mv "$CANDIDATE/manifests/environment.next.json" \
   "$CANDIDATE/manifests/environment.json"
 jq '
-  .tool_version = "1.1.0" |
-  .contract_version = "1.1.0"
+  .tool_version = "1.2.0" |
+  .contract_version = "1.2.0"
 ' "$CANDIDATE/manifests/compatibility.json" \
   >"$CANDIDATE/manifests/compatibility.next.json"
 mv "$CANDIDATE/manifests/compatibility.next.json" \
   "$CANDIDATE/manifests/compatibility.json"
-jq '.contract_version = "1.1.0"' \
+jq '.contract_version = "1.2.0"' \
   "$CANDIDATE/manifests/research.json" \
   >"$CANDIDATE/manifests/research.next.json"
 mv "$CANDIDATE/manifests/research.next.json" \
@@ -880,8 +1060,8 @@ CANDIDATE_UPDATE=$(
     "$ROOT/scripts/update" --check --candidate "$CANDIDATE" --json
 )
 printf '%s\n' "$CANDIDATE_UPDATE" | jq -e '
-  .current.version == "1.0.0" and
-  .candidate.version == "1.1.0" and
+  .current.version == "1.1.0" and
+  .candidate.version == "1.2.0" and
   .condition == "Ready" and
   .action == "upgrade" and
   .state.compatible == true

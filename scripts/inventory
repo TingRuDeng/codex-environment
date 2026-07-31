@@ -46,6 +46,14 @@ command_version() {
   esac
 }
 
+command_availability() {
+  if codex_env_have "$1"; then
+    printf 'available'
+  else
+    printf 'missing'
+  fi
+}
+
 OS_NAME=$(uname -s)
 OS_VERSION=$(sw_vers -productVersion 2>/dev/null || printf 'unknown')
 OS_BUILD=$(sw_vers -buildVersion 2>/dev/null || printf 'unknown')
@@ -56,12 +64,42 @@ GIT_VERSION=$(command_version git)
 JQ_VERSION=$(command_version jq)
 CHEZMOI_VERSION=$(command_version chezmoi)
 RG_VERSION=$(command_version rg)
+OPTIONAL_DIRENV=$(command_availability direnv)
+OPTIONAL_MISE=$(command_availability mise)
+OPTIONAL_REPOMIX=$(command_availability repomix)
+OPTIONAL_PRE_COMMIT=$(command_availability pre-commit)
+OPTIONAL_LEFTHOOK=$(command_availability lefthook)
+OPTIONAL_JUST=$(command_availability just)
+OPTIONAL_TASK=$(command_availability task)
 CODEX_SKILLS=$(codex_env_count_directories "${HOME:?HOME is required}/.codex/skills")
 AGENT_SKILLS=$(codex_env_count_directories "$HOME/.agents/skills")
 CONFIG_PRESENT=false
 AGENTS_PRESENT=false
 [ -f "$HOME/.codex/config.toml" ] && CONFIG_PRESENT=true
 [ -f "$HOME/.codex/AGENTS.md" ] && AGENTS_PRESENT=true
+PROJECT_CONTEXT_BOOTSTRAP_PRESENT=false
+if [ -d "$HOME/.codex/skills/project-context-bootstrap" ] ||
+  [ -d "$HOME/.agents/skills/project-context-bootstrap" ]; then
+  PROJECT_CONTEXT_BOOTSTRAP_PRESENT=true
+fi
+
+WORKSPACE_ROOT=$PWD
+WORKSPACE_GIT_REPOSITORY=false
+if codex_env_have git; then
+  if DETECTED_WORKSPACE_ROOT=$(git -C "$PWD" rev-parse --show-toplevel 2>/dev/null); then
+    WORKSPACE_ROOT=$DETECTED_WORKSPACE_ROOT
+    WORKSPACE_GIT_REPOSITORY=true
+  fi
+fi
+WORKSPACE_AGENTS_PRESENT=false
+CODEGRAPH_INDEX_PRESENT=false
+STOP_VALIDATION_OPT_IN=false
+if [ -f "$WORKSPACE_ROOT/AGENTS.md" ] ||
+  [ -f "$WORKSPACE_ROOT/AGENTS.override.md" ]; then
+  WORKSPACE_AGENTS_PRESENT=true
+fi
+[ -d "$WORKSPACE_ROOT/.codegraph" ] && CODEGRAPH_INDEX_PRESENT=true
+[ -f "$WORKSPACE_ROOT/.codex/stop-validation" ] && STOP_VALIDATION_OPT_IN=true
 STATE_REFERENCE=$(codex_env_state_reference)
 
 if [ "$OUTPUT_FORMAT" = json ]; then
@@ -77,10 +115,22 @@ if [ "$OUTPUT_FORMAT" = json ]; then
     --arg jq_version "$JQ_VERSION" \
     --arg chezmoi "$CHEZMOI_VERSION" \
     --arg rg "$RG_VERSION" \
+    --arg optional_direnv "$OPTIONAL_DIRENV" \
+    --arg optional_mise "$OPTIONAL_MISE" \
+    --arg optional_repomix "$OPTIONAL_REPOMIX" \
+    --arg optional_pre_commit "$OPTIONAL_PRE_COMMIT" \
+    --arg optional_lefthook "$OPTIONAL_LEFTHOOK" \
+    --arg optional_just "$OPTIONAL_JUST" \
+    --arg optional_task "$OPTIONAL_TASK" \
     --argjson codex_skills "$CODEX_SKILLS" \
     --argjson agent_skills "$AGENT_SKILLS" \
     --argjson config_present "$CONFIG_PRESENT" \
     --argjson agents_present "$AGENTS_PRESENT" \
+    --argjson project_context_bootstrap_present "$PROJECT_CONTEXT_BOOTSTRAP_PRESENT" \
+    --argjson workspace_git_repository "$WORKSPACE_GIT_REPOSITORY" \
+    --argjson workspace_agents_present "$WORKSPACE_AGENTS_PRESENT" \
+    --argjson codegraph_index_present "$CODEGRAPH_INDEX_PRESENT" \
+    --argjson stop_validation_opt_in "$STOP_VALIDATION_OPT_IN" \
     --arg state_reference "$STATE_REFERENCE" \
     '{
       schema_version: 1,
@@ -97,11 +147,28 @@ if [ "$OUTPUT_FORMAT" = json ]; then
         git: $git,
         jq: $jq_version,
         chezmoi: $chezmoi,
-        ripgrep: $rg
+        ripgrep: $rg,
+        optional: {
+          direnv: $optional_direnv,
+          mise: $optional_mise,
+          repomix: $optional_repomix,
+          pre_commit: $optional_pre_commit,
+          lefthook: $optional_lefthook,
+          just: $optional_just,
+          task: $optional_task
+        }
       },
       codex: {
         config_present: $config_present,
-        global_agents_present: $agents_present
+        global_agents_present: $agents_present,
+        project_context_bootstrap_skill_present: $project_context_bootstrap_present,
+        workspace: {
+          git_repository: $workspace_git_repository,
+          project_agents_present: $workspace_agents_present,
+          codegraph_index_present: $codegraph_index_present,
+          codegraph_auto_init: false,
+          stop_validation_opt_in: $stop_validation_opt_in
+        }
       },
       skills: {
         codex_root_count: $codex_skills,
@@ -123,7 +190,14 @@ printf 'git: %s\n' "$GIT_VERSION"
 printf 'jq: %s\n' "$JQ_VERSION"
 printf 'chezmoi: %s\n' "$CHEZMOI_VERSION"
 printf 'ripgrep: %s\n' "$RG_VERSION"
+printf 'optional tools: direnv=%s mise=%s repomix=%s pre-commit=%s lefthook=%s just=%s task=%s\n' \
+  "$OPTIONAL_DIRENV" "$OPTIONAL_MISE" "$OPTIONAL_REPOMIX" \
+  "$OPTIONAL_PRE_COMMIT" "$OPTIONAL_LEFTHOOK" "$OPTIONAL_JUST" "$OPTIONAL_TASK"
 printf 'codex config present: %s\n' "$CONFIG_PRESENT"
 printf 'global AGENTS present: %s\n' "$AGENTS_PRESENT"
+printf 'project-context-bootstrap skill present: %s\n' "$PROJECT_CONTEXT_BOOTSTRAP_PRESENT"
+printf 'workspace capabilities: git=%s project-agents=%s codegraph-index=%s codegraph-auto-init=false stop-validation-opt-in=%s\n' \
+  "$WORKSPACE_GIT_REPOSITORY" "$WORKSPACE_AGENTS_PRESENT" \
+  "$CODEGRAPH_INDEX_PRESENT" "$STOP_VALIDATION_OPT_IN"
 printf 'skill directories: codex=%s agents=%s\n' "$CODEX_SKILLS" "$AGENT_SKILLS"
 printf 'observed state reference (not created): %s\n' "$STATE_REFERENCE"

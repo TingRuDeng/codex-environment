@@ -19,13 +19,13 @@ Read-only commands:
 
 Controlled mutation commands:
   apply      execute an approved apply plan with lock, backup, and verification
-  rollback   restore a successful run when managed targets have not drifted
+  rollback   restore an eligible successful run when targets have not drifted
 
 Other commands:
   version    print the tool version
   help       show this help
 
-v0.2 only writes explicitly selected managed targets. Merged, imported,
+Only explicitly selected managed targets are writable. Merged, imported,
 ignored, machine-specific, credential, and runtime-owned paths remain read-only.
 EOF
 }

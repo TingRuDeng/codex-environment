@@ -44,6 +44,7 @@ for required_file in \
   docs/adr/0002-controlled-managed-target-transactions.md \
   docs/adr/0003-stable-compatibility-and-release-contract.md \
   docs/adr/0004-optional-external-research-evidence.md \
+  docs/adr/0005-observe-user-owned-default-agent.md \
   manifests/environment.json \
   manifests/compatibility.json \
   manifests/research.json \
@@ -314,6 +315,12 @@ if codex_env_use_jq; then
       (.management_strategy == "replace-after-adoption" or
        .management_strategy == "merge-required" or
        .management_strategy == "observe-only")
+    ) and
+    all(.portable_policy.targets[]; .ownership != "managed") and
+    any(.portable_policy.targets[];
+      .id == "default-agent" and
+      .ownership == "imported" and
+      .management_strategy == "observe-only"
     ) and
     .state.kind == "xdg" and
     .state.relative_path == "codex-environment" and

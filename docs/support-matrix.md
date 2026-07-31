@@ -2,7 +2,7 @@
 
 ## 平台
 
-| 能力 | v1.0 支持状态 |
+| 能力 | v1.1 支持状态 |
 |---|---|
 | macOS arm64 | 支持 |
 | macOS x86_64 | 支持 |
@@ -14,16 +14,20 @@
 | 命令 | 是否写入 | 依赖 |
 |---|---|---|
 | `doctor` | 否 | `jq` 可选；缺失时使用有限的 `plutil` fallback |
-| `inventory` | 否 | 系统命令 |
+| `inventory` | 否 | 系统命令；可选工具和工作区 marker 仅检测，不安装或启用 |
 | `init` / `import` / `plan` | 否 | `jq`；apply-mode 渲染还需要 `chezmoi` |
 | `audit` | 否 | `jq` |
 | `update --check` | 否 | `jq`；候选必须是显式本地目录 |
 | `migrate --check` | 否 | `jq` |
 | `apply` | 是，仅 selected `managed` target 与 XDG state | `jq`、`chezmoi` |
-| `rollback` | 是，仅对应 run 的 managed target 与 XDG state | `jq` |
+| `rollback` | 是，仅对应 run 的 managed target、符合历史降级例外的 imported target 与 XDG state | `jq` |
 | `bootstrap --dry-run` | 否 | jq 缺失时仅提供部分诊断 |
 
 Homebrew 只用于声明和检查工具集合；核心命令不会自动安装、升级或删除 Homebrew 软件。
+
+v1.1 没有可写的内置 portable-policy 目标。`apply`/`rollback` 事务能力仍属于
+稳定契约，但 `default-agent` 当前只允许 import/observe；v1.0 历史 run 仅可在
+摘要、路径和未漂移检查全部通过时由 v1.1 rollback 撤销。
 
 ## Codex 与在线服务
 
