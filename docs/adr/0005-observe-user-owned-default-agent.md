@@ -1,6 +1,6 @@
 # ADR-0005：默认子代理保持用户所有并只观测
 
-- 状态：Accepted
+- 状态：Superseded by ADR-0006（v1.1 历史决策）
 - 日期：2026-07-31
 - 决策所有者：codex-environment maintainers
 

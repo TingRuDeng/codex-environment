@@ -88,13 +88,26 @@ jq -e '
   all(.portable_policy.targets[];
     (.id | type == "string" and test("^[a-z0-9][a-z0-9-]*$")) and
     (.path | type == "string" and test("^~/\\.codex/")) and
-    (.source | type == "string" and
-      test("^[A-Za-z0-9._/-]+$") and
-      (contains("..") | not)) and
+    (.source | type == "string") and
     (.ownership == "managed" or .ownership == "merged" or
       .ownership == "imported" or .ownership == "ignored") and
     .activation == "opt-in" and
-    .materializer == "chezmoi"
+    (.management_strategy == "replace-after-adoption" or
+      .management_strategy == "merge-required" or
+      .management_strategy == "observe-only") and
+    (
+      (
+        .materializer == "chezmoi" and
+        (.source | test("^[A-Za-z0-9._/-]+$") and
+          (contains("..") | not))
+      ) or
+      (
+        .materializer == "raw-copy" and
+        (.source | test("^xdg-config:codex-environment/sources/[A-Za-z0-9][A-Za-z0-9._-]*$")) and
+        .ownership == "managed" and
+        .management_strategy == "replace-after-adoption"
+      )
+    )
   ) and
   (.local_only | type == "array" and length > 0) and
   all(.local_only[];
@@ -235,19 +248,30 @@ record_input chezmoi/.chezmoiignore "$ROOT/chezmoi/.chezmoiignore"
 
 jq -r '
   .portable_policy.targets[] |
-  [.id, .path, .source, .ownership, .management_strategy] |
+  [.id, .path, .source, .ownership, .materializer, .management_strategy] |
   @tsv
 ' "$ROOT/manifests/environment.json" >"$TARGETS_TSV"
 
 while IFS='	' read -r \
-  target_id target_path source_relative ownership strategy; do
-  case "$source_relative" in
-    *..*)
-      codex_env_die "portable source path may not contain .."
+  target_id target_path source_reference ownership materializer strategy; do
+  case "$materializer" in
+    chezmoi)
+      source_file="$ROOT/chezmoi/$source_reference"
+      record_input "chezmoi/$source_reference" "$source_file"
+      ;;
+    raw-copy)
+      if [ "$POLICY_ENABLED" = true ] && is_selected "$target_id"; then
+        if codex_env_assert_safe_source "$source_reference"; then
+          source_file=$(codex_env_source_absolute "$source_reference") ||
+            codex_env_die "selected raw-copy source reference is invalid"
+          record_input "$source_reference" "$source_file"
+        fi
+      fi
+      ;;
+    *)
+      codex_env_die "unsupported materializer: $materializer"
       ;;
   esac
-  source_file="$ROOT/chezmoi/$source_relative"
-  record_input "chezmoi/$source_relative" "$source_file"
 done <"$TARGETS_TSV"
 
 LC_ALL=C sort -u "$INPUTS_RAW" >"$INPUTS_FILE"
@@ -267,12 +291,12 @@ jq -Rn '
 
 jq -r '
   .portable_policy.targets[] |
-  [.id, .path, .source, .ownership, .management_strategy] |
+  [.id, .path, .source, .ownership, .materializer, .management_strategy] |
   @tsv
 ' "$ROOT/manifests/environment.json" >"$TARGETS_TSV"
 
 while IFS='	' read -r \
-  target_id target_path source_relative ownership strategy; do
+  target_id target_path source_reference ownership materializer strategy; do
     case "$target_path" in
       "~/"*)
         target_absolute="$HOME/${target_path#\~/}"
@@ -282,26 +306,59 @@ while IFS='	' read -r \
         ;;
     esac
 
-    source_file="$ROOT/chezmoi/$source_relative"
-    desired_digest_value=$(codex_env_sha256_file "$source_file") ||
-      codex_env_die "unable to digest portable source"
-    desired_digest="sha256:$desired_digest_value"
     target_selected=false
     if is_selected "$target_id"; then
       target_selected=true
     fi
-    if [ "$FOR_APPLY" = true ] &&
-      [ "$target_selected" = true ] &&
-      [ "$ownership" = managed ]; then
-      rendered_file="$PLAN_TMP/rendered-$target_id"
-      if ! codex_env_render_target \
-        "$ROOT/chezmoi" "$PROFILE_NAME" "$target_absolute" "$rendered_file"; then
-        codex_env_die "chezmoi is required to render selected managed targets"
-      fi
-      desired_digest_value=$(codex_env_sha256_file "$rendered_file") ||
-        codex_env_die "unable to digest rendered target"
-      desired_digest="sha256:$desired_digest_value"
-    fi
+    desired_digest=
+    source_digest=
+    source_size=
+    source_mode=
+    source_safe=true
+    case "$materializer" in
+      chezmoi)
+        source_file="$ROOT/chezmoi/$source_reference"
+        source_digest_value=$(codex_env_sha256_file "$source_file") ||
+          codex_env_die "unable to digest portable source"
+        source_digest="sha256:$source_digest_value"
+        desired_digest=$source_digest
+        plan_source_reference="repo:chezmoi/$source_reference"
+        if [ "$FOR_APPLY" = true ] &&
+          [ "$target_selected" = true ] &&
+          [ "$ownership" = managed ]; then
+          rendered_file="$PLAN_TMP/materialized-$target_id"
+          if ! codex_env_render_target \
+            "$ROOT/chezmoi" "$PROFILE_NAME" "$target_absolute" "$rendered_file"; then
+            codex_env_die "chezmoi is required to render selected chezmoi targets"
+          fi
+          desired_digest_value=$(codex_env_sha256_file "$rendered_file") ||
+            codex_env_die "unable to digest rendered target"
+          desired_digest="sha256:$desired_digest_value"
+        fi
+        ;;
+      raw-copy)
+        plan_source_reference=$source_reference
+        if [ "$POLICY_ENABLED" = true ] && [ "$target_selected" = true ]; then
+          if codex_env_assert_safe_source "$source_reference"; then
+            source_file=$(codex_env_source_absolute "$source_reference") ||
+              codex_env_die "selected raw-copy source reference is invalid"
+            source_digest_value=$(codex_env_sha256_file "$source_file") ||
+              codex_env_die "unable to digest selected raw-copy source"
+            source_digest="sha256:$source_digest_value"
+            desired_digest=$source_digest
+            source_size=$(codex_env_file_size "$source_file") ||
+              codex_env_die "unable to size selected raw-copy source"
+            source_mode=$(codex_env_file_mode "$source_file") ||
+              codex_env_die "unable to inspect selected raw-copy source mode"
+          else
+            source_safe=false
+          fi
+        fi
+        ;;
+      *)
+        codex_env_die "unsupported materializer: $materializer"
+        ;;
+    esac
     observed_exists=false
     observed_digest=
     observed_unsafe=false
@@ -324,6 +381,17 @@ while IFS='	' read -r \
       why="The selected profile does not opt in to this resource."
       risk=none
       remediation="Select the resource explicitly before requesting an apply plan."
+    elif [ "$materializer" = raw-copy ] && [ "$source_safe" = false ]; then
+      if [ "$observed_exists" = true ]; then
+        action=adopt
+      else
+        action=create
+      fi
+      condition=Blocked
+      what="The selected raw-copy desired source is unavailable."
+      why="The fixed XDG source is missing, unreadable, symbolic, non-regular, or accessible by another account."
+      risk=high
+      remediation="Create a regular private source beneath the documented XDG source root, secure its path, and regenerate the plan."
     else
       case "$ownership" in
         merged)
@@ -350,7 +418,7 @@ while IFS='	' read -r \
               what="An existing file was explicitly selected for adoption."
               why="The approved plan transfers ownership only for this resource."
               risk=high
-              remediation="Verify the backup and rendered diff before approving the plan digest."
+              remediation="Verify the backup and desired-source diff before approving the plan digest."
             else
               action=adopt
               condition=Conflict
@@ -400,6 +468,11 @@ while IFS='	' read -r \
       --arg condition "$condition" \
       --argjson write_allowed "$write_allowed" \
       --arg desired_digest "$desired_digest" \
+      --arg source_reference "$plan_source_reference" \
+      --arg materializer "$materializer" \
+      --arg source_digest "$source_digest" \
+      --arg source_size "$source_size" \
+      --arg source_mode "$source_mode" \
       --argjson observed_exists "$observed_exists" \
       --arg observed_digest "$observed_digest" \
       --arg what "$what" \
@@ -414,7 +487,16 @@ while IFS='	' read -r \
         action: $action,
         condition: $condition,
         write_allowed: $write_allowed,
-        desired_digest: $desired_digest,
+        desired_digest: (
+          if $desired_digest == "" then null else $desired_digest end
+        ),
+        source: {
+          reference: $source_reference,
+          materializer: $materializer,
+          digest: (if $source_digest == "" then null else $source_digest end),
+          size: (if $source_size == "" then null else ($source_size | tonumber) end),
+          mode: (if $source_mode == "" then null else $source_mode end)
+        },
         observed: {
           exists: $observed_exists,
           digest: (if $observed_digest == "" then null else $observed_digest end)

@@ -177,6 +177,104 @@
             ],
             "pattern": "^sha256:[0-9a-f]{64}$"
           },
+          "source": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "reference",
+              "materializer",
+              "digest",
+              "size",
+              "mode"
+            ],
+            "properties": {
+              "reference": {
+                "type": "string",
+                "pattern": "^(repo:chezmoi/[A-Za-z0-9._/-]+|xdg-config:codex-environment/sources/[A-Za-z0-9][A-Za-z0-9._-]*)$"
+              },
+              "materializer": {
+                "enum": [
+                  "chezmoi",
+                  "raw-copy"
+                ]
+              },
+              "digest": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              "size": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0
+              },
+              "mode": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^[0-7]{3,4}$"
+              }
+            },
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "materializer": {
+                      "const": "raw-copy"
+                    }
+                  },
+                  "required": [
+                    "materializer"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "reference": {
+                      "pattern": "^xdg-config:codex-environment/sources/[A-Za-z0-9][A-Za-z0-9._-]*$"
+                    },
+                    "digest": {
+                      "type": "string"
+                    },
+                    "size": {
+                      "type": "integer"
+                    },
+                    "mode": {
+                      "enum": [
+                        "400",
+                        "600",
+                        "0400",
+                        "0600"
+                      ]
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "materializer": {
+                      "const": "chezmoi"
+                    }
+                  },
+                  "required": [
+                    "materializer"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "reference": {
+                      "pattern": "^repo:chezmoi/[A-Za-z0-9._/-]+$"
+                    }
+                  }
+                }
+              }
+            ]
+          },
           "observed": {
             "type": "object",
             "additionalProperties": false,
@@ -229,7 +327,52 @@
               }
             }
           }
-        }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "portable-policy"
+                }
+              },
+              "required": [
+                "kind"
+              ]
+            },
+            "then": {
+              "required": [
+                "source"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "source": {
+                  "properties": {
+                    "materializer": {
+                      "const": "raw-copy"
+                    }
+                  },
+                  "required": [
+                    "materializer"
+                  ]
+                }
+              },
+              "required": [
+                "source"
+              ]
+            },
+            "then": {
+              "properties": {
+                "ownership": {
+                  "const": "managed"
+                }
+              }
+            }
+          }
+        ]
       }
     },
     "summary": {

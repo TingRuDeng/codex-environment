@@ -30,7 +30,7 @@ pass "doctor validates the pre-jq bootstrap path with plutil"
 
 jq -e '
   .schema_version == 1 and
-  .contract_version == "1.1.0" and
+  .contract_version == "1.2.0" and
   .role == "optional-external-evidence" and
   .research_method.reference_implementation == "chatgpt-deep-research" and
   .runtime.core_required == false and
@@ -206,6 +206,22 @@ printf '%s\n' "$plan_json" | grep -E '/Users/|/Volumes/' >/dev/null 2>&1 &&
   fail "plan leaked an absolute machine path"
 pass "plan is digest-bound, explainable, and path-redacted"
 
+jq -e '
+  (.properties.resources.items.allOf | length) == 2 and
+  any(.properties.resources.items.allOf[];
+    .then.required == ["source"]
+  ) and
+  (.properties.resources.items.properties.source.allOf | length) == 2 and
+  any(.properties.resources.items.properties.source.allOf[];
+    .if.properties.materializer.const == "raw-copy" and
+    .then.properties.reference.pattern ==
+      "^xdg-config:codex-environment/sources/[A-Za-z0-9][A-Za-z0-9._-]*$" and
+    .then.properties.mode.enum == ["400", "600", "0400", "0600"]
+  )
+' "$ROOT/schemas/plan.schema.json" >/dev/null ||
+  fail "plan schema does not bind portable raw-copy source evidence"
+pass "plan schema requires materializer-specific source evidence"
+
 second_plan_json=$(
   HOME="$TEST_TMP/home" \
     XDG_STATE_HOME="$TEST_TMP/state" \
@@ -228,17 +244,21 @@ enabled_plan_json=$(
     --profile "$ROOT/tests/fixtures/enabled-profile.json"
 )
 printf '%s\n' "$enabled_plan_json" | jq -e '
-  .summary.blocked == 0 and
+  .summary.blocked == 1 and
   any(.resources[]; .id == "global-agents" and .condition == "Ready") and
   any(.resources[];
     .id == "default-agent" and
-    .ownership == "imported" and
-    .action == "import" and
-    .condition == "Drifted" and
+    .ownership == "managed" and
+    .action == "create" and
+    .condition == "Blocked" and
+    .desired_digest == null and
+    .source.reference == "xdg-config:codex-environment/sources/default-agent.toml" and
+    .source.materializer == "raw-copy" and
+    .source.digest == null and
     .write_allowed == false
   )
 ' >/dev/null || fail "enabled profile did not expose ownership blockers"
-pass "selected user-owned default agent remains imported and read-only"
+pass "selected default agent remains blocked until a safe user source exists"
 
 merged_plan_json=$(
   HOME="$TEST_TMP/home" \
@@ -347,7 +367,7 @@ digest_file() {
   fi
 }
 
-IMPORTED_CASE="$TEST_TMP/v11-imported-default-agent"
+IMPORTED_CASE="$TEST_TMP/v11-profile-without-source"
 mkdir -p \
   "$IMPORTED_CASE/home/.codex/agents" \
   "$IMPORTED_CASE/state" \
@@ -375,22 +395,32 @@ jq -e '
   .mutations.allowed == false and
   any(.resources[];
     .id == "default-agent" and
-    .ownership == "imported" and
-    .action == "import" and
+    .ownership == "managed" and
+    .action == "adopt" and
+    .condition == "Blocked" and
+    .desired_digest == null and
+    .source.digest == null and
     .write_allowed == false
   )
 ' "$IMPORTED_PLAN" >/dev/null ||
-  fail "imported default agent produced a writable plan"
-if HOME="$IMPORTED_CASE/home" \
+  fail "legacy selected profile without a private source produced a writable plan"
+HOME="$IMPORTED_CASE/home" \
   XDG_STATE_HOME="$IMPORTED_CASE/state" \
   XDG_CONFIG_HOME="$IMPORTED_CASE/config" \
   XDG_CACHE_HOME="$IMPORTED_CASE/cache" \
   TMPDIR="$IMPORTED_CASE/tmp" \
   "$ROOT/scripts/plan" --json --for-apply \
   --profile "$ROOT/tests/fixtures/enabled-profile.json" \
-  --adopt default-agent >/dev/null 2>&1; then
-  fail "imported default agent accepted adoption"
-fi
+  --adopt default-agent >"$IMPORTED_CASE/adopt-plan.json"
+jq -e '
+  .mutations.allowed == false and
+  any(.resources[];
+    .id == "default-agent" and
+    .condition == "Blocked" and
+    .write_allowed == false
+  )
+' "$IMPORTED_CASE/adopt-plan.json" >/dev/null ||
+  fail "adoption bypassed the required private source"
 if HOME="$IMPORTED_CASE/home" \
   XDG_STATE_HOME="$IMPORTED_CASE/state" \
   XDG_CONFIG_HOME="$IMPORTED_CASE/config" \
@@ -400,14 +430,282 @@ if HOME="$IMPORTED_CASE/home" \
   --plan "$IMPORTED_PLAN" \
   --profile "$ROOT/tests/fixtures/enabled-profile.json" \
   --approve "$IMPORTED_DIGEST" >/dev/null 2>&1; then
-  fail "apply accepted an imported default agent"
+  fail "apply accepted a selected profile without its private source"
 fi
 cmp "$IMPORTED_CASE/default.toml.before" \
   "$IMPORTED_CASE/home/.codex/agents/default.toml" >/dev/null ||
-  fail "imported default agent content changed"
+  fail "blocked selected profile changed existing user content"
 [ ! -e "$IMPORTED_CASE/state/codex-environment" ] ||
-  fail "denied imported apply created local state"
-pass "imported default agent rejects adopt and apply without changing user content"
+  fail "denied source-less apply created local state"
+pass "v1.1 selected profiles do not gain implicit write access after upgrade"
+
+RAW_CASE="$TEST_TMP/v12-raw-copy"
+RAW_SOURCE_DIR="$RAW_CASE/config/codex-environment/sources"
+mkdir -p \
+  "$RAW_CASE/home" \
+  "$RAW_CASE/state" \
+  "$RAW_SOURCE_DIR" \
+  "$RAW_CASE/cache" \
+  "$RAW_CASE/tmp"
+chmod 700 \
+  "$RAW_CASE/config" \
+  "$RAW_CASE/config/codex-environment" \
+  "$RAW_SOURCE_DIR"
+RAW_SOURCE="$RAW_SOURCE_DIR/default-agent.toml"
+printf '%s\n' \
+  'model = "future-user-model"' \
+  'unknown_future_key = { enabled = true, level = 7 }' \
+  'developer_instructions = """' \
+  'PRIVATE-SENTINEL-DO-NOT-LEAK' \
+  'Preserve multiline instructions byte for byte.' \
+  '"""' \
+  >"$RAW_SOURCE"
+chmod 600 "$RAW_SOURCE"
+RAW_PLAN="$RAW_CASE/plan.json"
+HOME="$RAW_CASE/home" \
+  XDG_STATE_HOME="$RAW_CASE/state" \
+  XDG_CONFIG_HOME="$RAW_CASE/config" \
+  XDG_CACHE_HOME="$RAW_CASE/cache" \
+  TMPDIR="$RAW_CASE/tmp" \
+  "$ROOT/scripts/plan" --json --for-apply \
+  --profile "$ROOT/tests/fixtures/enabled-profile.json" >"$RAW_PLAN"
+RAW_DIGEST=$(jq -r '.plan_digest' "$RAW_PLAN")
+jq -e '
+  .mode == "apply" and
+  .mutations.allowed == true and
+  any(.inputs[];
+    .path == "xdg-config:codex-environment/sources/default-agent.toml" and
+    (.digest | test("^sha256:[0-9a-f]{64}$"))
+  ) and
+  any(.resources[];
+    .id == "default-agent" and
+    .ownership == "managed" and
+    .action == "create" and
+    .condition == "Missing" and
+    .write_allowed == true and
+    .desired_digest == .source.digest and
+    .source.reference == "xdg-config:codex-environment/sources/default-agent.toml" and
+    .source.materializer == "raw-copy" and
+    .source.size > 0 and
+    .source.mode == "600"
+  )
+' "$RAW_PLAN" >/dev/null ||
+  fail "safe raw-copy source did not produce an executable digest-bound plan"
+if grep -F 'PRIVATE-SENTINEL-DO-NOT-LEAK' "$RAW_PLAN" >/dev/null 2>&1 ||
+  grep -F "$RAW_CASE" "$RAW_PLAN" >/dev/null 2>&1; then
+  fail "raw-copy plan leaked source content or an absolute path"
+fi
+HOME="$RAW_CASE/home" \
+  XDG_STATE_HOME="$RAW_CASE/state" \
+  XDG_CONFIG_HOME="$RAW_CASE/config" \
+  XDG_CACHE_HOME="$RAW_CASE/cache" \
+  TMPDIR="$RAW_CASE/tmp" \
+  CODEX_ENV_DOCTOR_BIN=/usr/bin/true \
+  "$ROOT/scripts/apply" --plan "$RAW_PLAN" \
+  --profile "$ROOT/tests/fixtures/enabled-profile.json" \
+  --approve "$RAW_DIGEST" >/dev/null
+RAW_TARGET="$RAW_CASE/home/.codex/agents/default.toml"
+cmp "$RAW_SOURCE" "$RAW_TARGET" >/dev/null ||
+  fail "raw-copy apply did not preserve the complete desired file"
+[ "$(file_mode "$RAW_TARGET")" = 600 ] ||
+  fail "raw-copy apply did not secure the installed target"
+RAW_STATE="$RAW_CASE/state/codex-environment"
+RAW_RUN_ID=$(jq -r '.run_id' "$RAW_STATE/last-success.json")
+HOME="$RAW_CASE/home" \
+  XDG_STATE_HOME="$RAW_CASE/state" \
+  XDG_CONFIG_HOME="$RAW_CASE/config" \
+  XDG_CACHE_HOME="$RAW_CASE/cache" \
+  TMPDIR="$RAW_CASE/tmp" \
+  "$ROOT/scripts/rollback" --run "$RAW_RUN_ID" \
+  --approve "$RAW_DIGEST" >/dev/null
+[ ! -e "$RAW_TARGET" ] ||
+  fail "raw-copy rollback did not restore the pre-apply missing state"
+pass "raw-copy preserves unknown TOML and multiline instructions without leaking the source"
+
+RAW_DRIFT_CASE="$TEST_TMP/v12-raw-copy-drift"
+RAW_DRIFT_SOURCE_DIR="$RAW_DRIFT_CASE/config/codex-environment/sources"
+mkdir -p \
+  "$RAW_DRIFT_CASE/home" \
+  "$RAW_DRIFT_CASE/state" \
+  "$RAW_DRIFT_SOURCE_DIR" \
+  "$RAW_DRIFT_CASE/cache" \
+  "$RAW_DRIFT_CASE/tmp"
+chmod 700 \
+  "$RAW_DRIFT_CASE/config" \
+  "$RAW_DRIFT_CASE/config/codex-environment" \
+  "$RAW_DRIFT_SOURCE_DIR"
+printf 'model = "before-plan"\n' \
+  >"$RAW_DRIFT_SOURCE_DIR/default-agent.toml"
+chmod 600 "$RAW_DRIFT_SOURCE_DIR/default-agent.toml"
+RAW_DRIFT_PLAN="$RAW_DRIFT_CASE/plan.json"
+HOME="$RAW_DRIFT_CASE/home" \
+  XDG_STATE_HOME="$RAW_DRIFT_CASE/state" \
+  XDG_CONFIG_HOME="$RAW_DRIFT_CASE/config" \
+  XDG_CACHE_HOME="$RAW_DRIFT_CASE/cache" \
+  TMPDIR="$RAW_DRIFT_CASE/tmp" \
+  "$ROOT/scripts/plan" --json --for-apply \
+  --profile "$ROOT/tests/fixtures/enabled-profile.json" >"$RAW_DRIFT_PLAN"
+RAW_DRIFT_DIGEST=$(jq -r '.plan_digest' "$RAW_DRIFT_PLAN")
+printf 'model = "changed-after-plan"\n' \
+  >"$RAW_DRIFT_SOURCE_DIR/default-agent.toml"
+if HOME="$RAW_DRIFT_CASE/home" \
+  XDG_STATE_HOME="$RAW_DRIFT_CASE/state" \
+  XDG_CONFIG_HOME="$RAW_DRIFT_CASE/config" \
+  XDG_CACHE_HOME="$RAW_DRIFT_CASE/cache" \
+  TMPDIR="$RAW_DRIFT_CASE/tmp" \
+  CODEX_ENV_DOCTOR_BIN=/usr/bin/true \
+  "$ROOT/scripts/apply" --plan "$RAW_DRIFT_PLAN" \
+  --profile "$ROOT/tests/fixtures/enabled-profile.json" \
+  --approve "$RAW_DRIFT_DIGEST" >/dev/null 2>&1; then
+  fail "apply accepted a raw-copy source that changed after planning"
+fi
+[ ! -e "$RAW_DRIFT_CASE/home/.codex/agents/default.toml" ] ||
+  fail "raw-copy source drift denial still wrote the target"
+if find "$RAW_DRIFT_CASE/state/codex-environment/backups" \
+  -name manifest.json -type f -print 2>/dev/null | grep -q .; then
+  fail "raw-copy source drift denial created a backup manifest"
+fi
+pass "raw-copy source drift is denied before backup or target write"
+
+UNSAFE_SOURCE_CASE="$TEST_TMP/v12-unsafe-source"
+UNSAFE_SOURCE_DIR="$UNSAFE_SOURCE_CASE/config/codex-environment/sources"
+mkdir -p \
+  "$UNSAFE_SOURCE_CASE/home" \
+  "$UNSAFE_SOURCE_CASE/state" \
+  "$UNSAFE_SOURCE_DIR" \
+  "$UNSAFE_SOURCE_CASE/cache" \
+  "$UNSAFE_SOURCE_CASE/tmp"
+chmod 700 \
+  "$UNSAFE_SOURCE_CASE/config" \
+  "$UNSAFE_SOURCE_CASE/config/codex-environment" \
+  "$UNSAFE_SOURCE_DIR"
+printf 'unsafe-permissions\n' \
+  >"$UNSAFE_SOURCE_DIR/default-agent.toml"
+chmod 666 "$UNSAFE_SOURCE_DIR/default-agent.toml"
+UNSAFE_PLAN="$UNSAFE_SOURCE_CASE/unsafe-plan.json"
+HOME="$UNSAFE_SOURCE_CASE/home" \
+  XDG_STATE_HOME="$UNSAFE_SOURCE_CASE/state" \
+  XDG_CONFIG_HOME="$UNSAFE_SOURCE_CASE/config" \
+  XDG_CACHE_HOME="$UNSAFE_SOURCE_CASE/cache" \
+  TMPDIR="$UNSAFE_SOURCE_CASE/tmp" \
+  "$ROOT/scripts/plan" --json --for-apply \
+  --profile "$ROOT/tests/fixtures/enabled-profile.json" >"$UNSAFE_PLAN"
+jq -e '
+  .mutations.allowed == false and
+  any(.resources[];
+    .id == "default-agent" and
+    .condition == "Blocked" and
+    .source.digest == null and
+    .write_allowed == false
+  )
+' "$UNSAFE_PLAN" >/dev/null ||
+  fail "group/world-writable raw-copy source was not blocked"
+chmod 644 "$UNSAFE_SOURCE_DIR/default-agent.toml"
+HOME="$UNSAFE_SOURCE_CASE/home" \
+  XDG_STATE_HOME="$UNSAFE_SOURCE_CASE/state" \
+  XDG_CONFIG_HOME="$UNSAFE_SOURCE_CASE/config" \
+  XDG_CACHE_HOME="$UNSAFE_SOURCE_CASE/cache" \
+  TMPDIR="$UNSAFE_SOURCE_CASE/tmp" \
+  "$ROOT/scripts/plan" --json --for-apply \
+  --profile "$ROOT/tests/fixtures/enabled-profile.json" \
+  >"$UNSAFE_SOURCE_CASE/readable-plan.json"
+jq -e '
+  .mutations.allowed == false and
+  any(.resources[];
+    .id == "default-agent" and
+    .condition == "Blocked" and
+    .source.digest == null and
+    .write_allowed == false
+  )
+' "$UNSAFE_SOURCE_CASE/readable-plan.json" >/dev/null ||
+  fail "group/world-readable private raw-copy source was not blocked"
+printf 'outside-source\n' >"$UNSAFE_SOURCE_CASE/outside.toml"
+rm "$UNSAFE_SOURCE_DIR/default-agent.toml"
+ln -s "$UNSAFE_SOURCE_CASE/outside.toml" \
+  "$UNSAFE_SOURCE_DIR/default-agent.toml"
+HOME="$UNSAFE_SOURCE_CASE/home" \
+  XDG_STATE_HOME="$UNSAFE_SOURCE_CASE/state" \
+  XDG_CONFIG_HOME="$UNSAFE_SOURCE_CASE/config" \
+  XDG_CACHE_HOME="$UNSAFE_SOURCE_CASE/cache" \
+  TMPDIR="$UNSAFE_SOURCE_CASE/tmp" \
+  "$ROOT/scripts/plan" --json --for-apply \
+  --profile "$ROOT/tests/fixtures/enabled-profile.json" \
+  >"$UNSAFE_SOURCE_CASE/symlink-plan.json"
+jq -e '
+  .mutations.allowed == false and
+  any(.resources[];
+    .id == "default-agent" and
+    .condition == "Blocked" and
+    .write_allowed == false
+  )
+' "$UNSAFE_SOURCE_CASE/symlink-plan.json" >/dev/null ||
+  fail "symbolic-link raw-copy source was not blocked"
+rm "$UNSAFE_SOURCE_DIR/default-agent.toml"
+printf 'safe-file-in-unsafe-directory\n' \
+  >"$UNSAFE_SOURCE_DIR/default-agent.toml"
+chmod 600 "$UNSAFE_SOURCE_DIR/default-agent.toml"
+chmod 777 "$UNSAFE_SOURCE_DIR"
+HOME="$UNSAFE_SOURCE_CASE/home" \
+  XDG_STATE_HOME="$UNSAFE_SOURCE_CASE/state" \
+  XDG_CONFIG_HOME="$UNSAFE_SOURCE_CASE/config" \
+  XDG_CACHE_HOME="$UNSAFE_SOURCE_CASE/cache" \
+  TMPDIR="$UNSAFE_SOURCE_CASE/tmp" \
+  "$ROOT/scripts/plan" --json --for-apply \
+  --profile "$ROOT/tests/fixtures/enabled-profile.json" \
+  >"$UNSAFE_SOURCE_CASE/directory-mode-plan.json"
+jq -e '
+  .mutations.allowed == false and
+  any(.resources[];
+    .id == "default-agent" and
+    .condition == "Blocked" and
+    .write_allowed == false
+  )
+' "$UNSAFE_SOURCE_CASE/directory-mode-plan.json" >/dev/null ||
+  fail "group/world-writable raw-copy source directory was not blocked"
+chmod 700 "$UNSAFE_SOURCE_DIR"
+rm "$UNSAFE_SOURCE_DIR/default-agent.toml"
+rmdir "$UNSAFE_SOURCE_DIR"
+mkdir "$UNSAFE_SOURCE_CASE/outside-sources"
+printf 'source-through-parent-link\n' \
+  >"$UNSAFE_SOURCE_CASE/outside-sources/default-agent.toml"
+chmod 600 "$UNSAFE_SOURCE_CASE/outside-sources/default-agent.toml"
+ln -s "$UNSAFE_SOURCE_CASE/outside-sources" "$UNSAFE_SOURCE_DIR"
+HOME="$UNSAFE_SOURCE_CASE/home" \
+  XDG_STATE_HOME="$UNSAFE_SOURCE_CASE/state" \
+  XDG_CONFIG_HOME="$UNSAFE_SOURCE_CASE/config" \
+  XDG_CACHE_HOME="$UNSAFE_SOURCE_CASE/cache" \
+  TMPDIR="$UNSAFE_SOURCE_CASE/tmp" \
+  "$ROOT/scripts/plan" --json --for-apply \
+  --profile "$ROOT/tests/fixtures/enabled-profile.json" \
+  >"$UNSAFE_SOURCE_CASE/parent-symlink-plan.json"
+jq -e '
+  .mutations.allowed == false and
+  any(.resources[];
+    .id == "default-agent" and
+    .condition == "Blocked" and
+    .write_allowed == false
+  )
+' "$UNSAFE_SOURCE_CASE/parent-symlink-plan.json" >/dev/null ||
+  fail "symbolic-link raw-copy source directory was not blocked"
+if CODEX_ENV_SCRIPT_DIR="$ROOT/scripts" \
+  HOME="$UNSAFE_SOURCE_CASE/home" \
+  XDG_CONFIG_HOME="$UNSAFE_SOURCE_CASE/config" \
+  sh -c '. "$1"; codex_env_source_name "$2"' sh \
+  "$ROOT/scripts/lib/common.sh" \
+  'xdg-config:codex-environment/sources/../escape.toml' \
+  >/dev/null 2>&1; then
+  fail "raw-copy source reference accepted path traversal"
+fi
+if CODEX_ENV_SCRIPT_DIR="$ROOT/scripts" \
+  HOME="$UNSAFE_SOURCE_CASE/home" \
+  XDG_CONFIG_HOME=relative-config \
+  sh -c '. "$1"; codex_env_source_absolute "$2"' sh \
+  "$ROOT/scripts/lib/common.sh" \
+  'xdg-config:codex-environment/sources/default-agent.toml' \
+  >/dev/null 2>&1; then
+  fail "raw-copy source resolver accepted relative XDG_CONFIG_HOME"
+fi
+pass "raw-copy rejects unsafe permissions, source symlinks, traversal, and relative XDG roots"
 
 TRANSACTION_ROOT="$TEST_TMP/managed-contract-root"
 mkdir -p "$TRANSACTION_ROOT"
@@ -422,7 +720,9 @@ cp "$ROOT/VERSION" "$ROOT/Brewfile" "$TRANSACTION_ROOT/"
 jq '
   (.portable_policy.targets[] | select(.id == "default-agent")) |=
     (
+      .source = "dot_codex/agents/default.toml.tmpl" |
       .ownership = "managed" |
+      .materializer = "chezmoi" |
       .management_strategy = "replace-after-adoption"
     )
 ' "$ROOT/manifests/environment.json" \
@@ -499,7 +799,7 @@ jq -e '
 jq -e '
   .schema_version == 1 and
   .state_schema_version == 1 and
-  .created_by_version == "1.1.0"
+  .created_by_version == "1.2.0"
 ' "$SUCCESS_STATE/state-metadata.json" >/dev/null ||
   fail "successful apply did not record state compatibility metadata"
 jq -e '
@@ -735,11 +1035,13 @@ jq -e '
   any(.portable_policy.targets[];
     .id == "default-agent" and
     .path == "~/.codex/agents/default.toml" and
-    .ownership == "imported" and
-    .management_strategy == "observe-only"
+    .source == "xdg-config:codex-environment/sources/default-agent.toml" and
+    .ownership == "managed" and
+    .materializer == "raw-copy" and
+    .management_strategy == "replace-after-adoption"
   )
 ' "$ROOT/manifests/environment.json" >/dev/null ||
-  fail "rollback compatibility test is not using the demoted public target"
+  fail "rollback compatibility test is not using the v1.2 public target"
 HOME="$ADOPT_CASE/home" \
   XDG_STATE_HOME="$ADOPT_CASE/state" \
   XDG_CONFIG_HOME="$ADOPT_CASE/config" \
@@ -757,7 +1059,7 @@ jq -e '.status == "rolled_back"' \
   fail "manual rollback state was not recorded"
 [ ! -e "$ADOPT_STATE/last-success.json" ] ||
   fail "manual rollback left a stale last-success pointer"
-pass "demoted managed target remains backed up and reversible after ownership changes"
+pass "historical managed runs remain backed up and reversible after materializer changes"
 
 RETRY_CASE="$TEST_TMP/v02-rollback-retry"
 RETRY_RUN_ID=20260730T000000Z-1-aaaaaaaaaaaa
@@ -981,8 +1283,8 @@ V10_UPDATE=$(
 )
 printf '%s\n' "$V10_UPDATE" | jq -e '
   .mode == "read-only" and
-  .current.version == "1.1.0" and
-  .candidate.version == "1.1.0" and
+  .current.version == "1.2.0" and
+  .candidate.version == "1.2.0" and
   .condition == "Ready" and
   .action == "none" and
   .state.compatible == true and
@@ -1026,6 +1328,7 @@ cp "$ROOT/templates/deep-research-request.md" \
   "$CANDIDATE/templates/deep-research-request.md"
 for candidate_schema in \
   environment-contract.schema.json \
+  plan.schema.json \
   compatibility.schema.json \
   research-contract.schema.json \
   migration-registry.schema.json \
@@ -1033,20 +1336,20 @@ for candidate_schema in \
   cp "$ROOT/schemas/$candidate_schema" \
     "$CANDIDATE/schemas/$candidate_schema"
 done
-printf '1.2.0\n' >"$CANDIDATE/VERSION"
-jq '.contract_version = "1.2.0"' \
+printf '1.3.0\n' >"$CANDIDATE/VERSION"
+jq '.contract_version = "1.3.0"' \
   "$CANDIDATE/manifests/environment.json" \
   >"$CANDIDATE/manifests/environment.next.json"
 mv "$CANDIDATE/manifests/environment.next.json" \
   "$CANDIDATE/manifests/environment.json"
 jq '
-  .tool_version = "1.2.0" |
-  .contract_version = "1.2.0"
+  .tool_version = "1.3.0" |
+  .contract_version = "1.3.0"
 ' "$CANDIDATE/manifests/compatibility.json" \
   >"$CANDIDATE/manifests/compatibility.next.json"
 mv "$CANDIDATE/manifests/compatibility.next.json" \
   "$CANDIDATE/manifests/compatibility.json"
-jq '.contract_version = "1.2.0"' \
+jq '.contract_version = "1.3.0"' \
   "$CANDIDATE/manifests/research.json" \
   >"$CANDIDATE/manifests/research.next.json"
 mv "$CANDIDATE/manifests/research.next.json" \
@@ -1060,8 +1363,8 @@ CANDIDATE_UPDATE=$(
     "$ROOT/scripts/update" --check --candidate "$CANDIDATE" --json
 )
 printf '%s\n' "$CANDIDATE_UPDATE" | jq -e '
-  .current.version == "1.1.0" and
-  .candidate.version == "1.2.0" and
+  .current.version == "1.2.0" and
+  .candidate.version == "1.3.0" and
   .condition == "Ready" and
   .action == "upgrade" and
   .state.compatible == true

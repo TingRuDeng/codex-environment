@@ -6,7 +6,7 @@
 
 ```text
 Public Tool
-  + User-owned Desired Profile
+  + User-owned Desired Inputs (Profile + Source)
   + Local Observed State
   + External Secrets
 ```
@@ -28,7 +28,8 @@ Public Tool
 ## 组件决策
 
 1. Git 保存公开工具、环境契约、schema、默认模板、测试和 ADR。
-2. chezmoi 只渲染经过 ownership 与 profile 共同授权的 portable policy。
+2. 受控 materializer 只处理经过 ownership 与 profile 共同授权的 portable
+   policy；chezmoi 渲染公开模板，raw-copy 复制用户自有完整 desired file。
 3. Homebrew Bundle 只表达依赖集合和满足性检查。
 4. Skill manifest 分开记录 desired source 与 provenance evidence。
 5. POSIX shell 命令层实现发现、计划、受控协调、兼容检查和发布门禁。
@@ -112,10 +113,11 @@ ownership 为 `merged`。现有 chezmoi 文件只是候选 source；在语义合
 
 ### `~/.codex/agents/default.toml`
 
-ownership 为 `imported`，management strategy 为 `observe-only`。公开模板不能
-无损表达用户已有的模型固定、未知 TOML 键和自定义 instructions，因此 v1.1
-只记录观测证据，不允许 `--adopt` 或 apply。符号链接与非普通文件仍作为不安全
-输入报告，绝不跟随或改写。
+ownership 为 `managed`，management strategy 为 `replace-after-adoption`，
+materializer 为 `raw-copy`。默认 profile 不选择它；选择后只从固定逻辑源
+`xdg-config:codex-environment/sources/default-agent.toml` 读取完整 desired file。
+公开仓库、profile、plan 和 state 都不保存源内容或绝对路径。既有目标仍要求
+`--adopt`，不安全源或目标 fail closed。
 
 ### `~/.codex/config.toml`
 
@@ -138,14 +140,15 @@ desired inputs + local observation + rendered result
 
 ## 受控事务
 
-v1.0 的 target mutation 顺序：
+v1.2 的 target mutation 顺序：
 
 ```text
 validate contract and approved plan
   -> inspect state compatibility
   -> acquire exclusive XDG lock
   -> reconstruct plan and deny stale input
-  -> render selected managed targets
+  -> materialize selected managed targets
+  -> snapshot and verify user-owned raw-copy sources
   -> verify observations again
   -> persist checksummed backup manifest
   -> atomic same-directory replace
@@ -156,12 +159,14 @@ validate contract and approved plan
 
 失败时只回滚已经由本次 run 写入、且当前 digest 仍等于 applied digest 的 managed 目标。手工 rollback 也要求原 plan digest 和未漂移目标，因此不会覆盖 apply 后的用户编辑。
 
-POSIX shell 事务不是文件系统级 ACID。它不能消除恶意同用户进程在路径检查与 rename 之间制造的竞争，也不能让多个文件同时提交。独占工具锁、重复检查、原子单文件替换、run journal 和不可变备份用于缩小并暴露这一风险。v1.1 不暴露内置 managed 目标；事务实现继续由隔离的 managed fixture 验证，等待未来无损 desired-source 或 overlay 契约。
+POSIX shell 事务不是文件系统级 ACID。它不能消除恶意同用户进程在路径检查与
+rename 之间制造的竞争，也不能让多个文件同时提交。独占工具锁、重复检查、
+raw-copy 受控快照、原子单文件替换、run journal 和不可变备份用于缩小并暴露
+这一风险。
 
-v1.0 已成功写入、且尚未回滚的 `default-agent` run 可以通过 v1.1 rollback
-恢复。兼容检查仍要求当前 manifest 中存在同 ID、同路径的
-`imported + observe-only` 目标，且原 plan digest、备份 manifest 和未漂移目标
-全部有效。该路径只撤销历史写入，不能创建新的 imported mutation。
+v1.0 已成功写入、且尚未回滚的 `default-agent` run 可以通过 v1.2 rollback
+恢复。兼容检查仍要求当前 manifest 中存在同 ID、同路径的 managed 目标，且原
+plan digest、备份 manifest 和未漂移目标全部有效。
 
 回滚允许从 `rollback_failed` 重试，并把已经恢复到 pre-digest/pre-mode 的资源视为幂等完成。工具不会自动清除进程崩溃后遗留的 lock；`owner.json` 记录 PID、run 和时间，必须人工确认进程已退出后再处置。
 
@@ -169,7 +174,7 @@ v1.0 已成功写入、且尚未回滚的 `default-agent` run 可以通过 v1.1 
 
 版本有三个独立轴：
 
-- tool/contract version：语义化版本，当前 `1.1.0`；
+- tool/contract version：语义化版本，当前 `1.2.0`；
 - JSON document `schema_version`：某一文档结构的版本；
 - local `state_schema_version`：本机状态布局，当前为 1。
 
@@ -195,6 +200,8 @@ GitHub workflow 使用固定 commit SHA 的官方 checkout action，并只在 ta
 - v1.0：稳定公共契约、state 兼容检查、只读 update 检查和可验证发布工程。
 - v1.1：将不能无损通用化的 `default-agent` 降级为只观测，并保留 v1.0 历史
   run 的受限 rollback 兼容路径。
+- v1.2：以固定 XDG 用户源和摘要绑定快照重新开放 `default-agent` 的显式
+  raw-copy 物化，不把个人内容带入公开 Git。
 
 ## 项目级工具策略
 

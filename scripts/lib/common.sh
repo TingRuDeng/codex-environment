@@ -33,6 +33,104 @@ codex_env_state_reference() {
   printf 'xdg:codex-environment\n'
 }
 
+codex_env_config_home() {
+  if [ -n "${XDG_CONFIG_HOME:-}" ]; then
+    case "$XDG_CONFIG_HOME" in
+      /*)
+        printf '%s\n' "$XDG_CONFIG_HOME"
+        ;;
+      *)
+        codex_env_die "XDG_CONFIG_HOME must be an absolute path"
+        ;;
+    esac
+  else
+    case "${HOME:?HOME is required}" in
+      /*)
+        printf '%s\n' "$HOME/.config"
+        ;;
+      *)
+        codex_env_die "HOME must be an absolute path"
+        ;;
+    esac
+  fi
+}
+
+codex_env_source_name() {
+  codex_env_source_reference=$1
+  case "$codex_env_source_reference" in
+    xdg-config:codex-environment/sources/*)
+      codex_env_source_basename=${codex_env_source_reference#xdg-config:codex-environment/sources/}
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+  printf '%s\n' "$codex_env_source_basename" |
+    grep -E '^[A-Za-z0-9][A-Za-z0-9._-]*$' >/dev/null 2>&1 || return 1
+  printf '%s\n' "$codex_env_source_basename"
+}
+
+codex_env_source_absolute() {
+  codex_env_source_file=$(codex_env_source_name "$1") || return 1
+  codex_env_source_config=$(codex_env_config_home) || return 1
+  printf '%s/codex-environment/sources/%s\n' \
+    "$codex_env_source_config" "$codex_env_source_file"
+}
+
+codex_env_mode_is_safe_source() {
+  codex_env_source_mode=$1
+  printf '%s\n' "$codex_env_source_mode" |
+    grep -E '^[0-7]{3,4}$' >/dev/null 2>&1 || return 1
+  codex_env_source_mode_tail=$(printf '%s\n' "$codex_env_source_mode" |
+    sed 's/.*\(...\)$/\1/')
+  case "$codex_env_source_mode_tail" in
+    [0-7][2367][0-7] | [0-7][0-7][2367])
+      return 1
+      ;;
+  esac
+}
+
+codex_env_mode_is_private_source_file() {
+  codex_env_private_source_mode=$1
+  case "$codex_env_private_source_mode" in
+    400 | 600 | 0400 | 0600)
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+codex_env_assert_safe_source() {
+  codex_env_safe_source_reference=$1
+  codex_env_safe_source=$(codex_env_source_absolute \
+    "$codex_env_safe_source_reference") || return 1
+  codex_env_safe_config=$(codex_env_config_home) || return 1
+
+  for codex_env_safe_source_dir in \
+    "$codex_env_safe_config" \
+    "$codex_env_safe_config/codex-environment" \
+    "$codex_env_safe_config/codex-environment/sources"; do
+    [ -d "$codex_env_safe_source_dir" ] || return 1
+    [ ! -L "$codex_env_safe_source_dir" ] || return 1
+    codex_env_safe_source_mode=$(codex_env_file_mode \
+      "$codex_env_safe_source_dir") || return 1
+    codex_env_mode_is_safe_source "$codex_env_safe_source_mode" || return 1
+  done
+
+  [ -f "$codex_env_safe_source" ] || return 1
+  [ ! -L "$codex_env_safe_source" ] || return 1
+  [ -r "$codex_env_safe_source" ] || return 1
+  codex_env_safe_source_mode=$(codex_env_file_mode \
+    "$codex_env_safe_source") || return 1
+  codex_env_mode_is_private_source_file "$codex_env_safe_source_mode"
+}
+
+codex_env_file_size() {
+  wc -c <"$1" | tr -d ' '
+}
+
 codex_env_have() {
   command -v "$1" >/dev/null 2>&1
 }
@@ -97,6 +195,15 @@ codex_env_sha256_file() {
     return
   fi
   return 127
+}
+
+codex_env_file_mode() {
+  codex_env_mode_file=$1
+  if stat -f '%Lp' "$codex_env_mode_file" >/dev/null 2>&1; then
+    stat -f '%Lp' "$codex_env_mode_file"
+    return
+  fi
+  stat -c '%a' "$codex_env_mode_file" 2>/dev/null
 }
 
 codex_env_chezmoi_bin() {

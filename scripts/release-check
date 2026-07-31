@@ -80,6 +80,10 @@ if tar -tf "$OUTPUT_DIR/$ARCHIVE_NAME" |
   grep -E '(^|/)(\.git|auth\.json|\.env|state|backups)(/|$)' >/dev/null 2>&1; then
   codex_env_die "release archive contains forbidden repository or runtime data"
 fi
+if tar -tf "$OUTPUT_DIR/$ARCHIVE_NAME" |
+  grep -E '/(sources|private-sources|user-sources)/' >/dev/null 2>&1; then
+  codex_env_die "release archive contains a user desired-source directory"
+fi
 
 (
   CDPATH= cd -P -- "$OUTPUT_DIR"

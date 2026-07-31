@@ -207,7 +207,25 @@ jq -e \
         (.action == "create" or .action == "adopt") and
         (.condition == "Missing" or .condition == "Drifted") and
         (.desired_digest | type == "string" and
-          test("^sha256:[0-9a-f]{64}$"))
+          test("^sha256:[0-9a-f]{64}$")) and
+        (.source | type == "object") and
+        (.source.reference | type == "string") and
+        (.source.materializer == "chezmoi" or
+          .source.materializer == "raw-copy") and
+        (.source.digest | type == "string" and
+          test("^sha256:[0-9a-f]{64}$")) and
+        (
+          if .source.materializer == "raw-copy" then
+            (.source.reference |
+              test("^xdg-config:codex-environment/sources/[A-Za-z0-9][A-Za-z0-9._-]*$")) and
+            .source.digest == .desired_digest and
+            (.source.size | type == "number" and . >= 0) and
+            (.source.mode == "400" or .source.mode == "600" or
+              .source.mode == "0400" or .source.mode == "0600")
+          else
+            (.source.reference | test("^repo:chezmoi/[A-Za-z0-9._/-]+$"))
+          end
+        )
       else
         (.action == "none" or .action == "observe")
       end
@@ -307,7 +325,12 @@ jq -r '
     .action,
     .desired_digest,
     (.observed.exists | tostring),
-    (.observed.digest // "")
+    (.observed.digest // "-"),
+    .source.reference,
+    .source.materializer,
+    (.source.digest // "-"),
+    (if .source.size == null then "-" else (.source.size | tostring) end),
+    (.source.mode // "-")
   ] |
   @tsv
 ' "$FRESH_PLAN" >"$RESOURCE_ROWS" ||
@@ -319,16 +342,30 @@ while IFS='	' read -r \
   resource_action \
   desired_digest \
   observed_exists \
-  observed_digest; do
+  observed_digest \
+  source_reference \
+  materializer \
+  source_digest \
+  source_size \
+  source_mode; do
   jq -e \
     --arg id "$resource_id" \
-    --arg path "$resource_path" '
+    --arg path "$resource_path" \
+    --arg source_reference "$source_reference" \
+    --arg materializer "$materializer" '
       any(
         .portable_policy.targets[];
         .id == $id and
         .path == $path and
         .ownership == "managed" and
-        .materializer == "chezmoi"
+        .materializer == $materializer and
+        (
+          if .materializer == "chezmoi" then
+            $source_reference == ("repo:chezmoi/" + .source)
+          else
+            $source_reference == .source
+          end
+        )
       )
     ' "$ROOT/manifests/environment.json" >/dev/null ||
     codex_env_die "writable resource is not an exact managed manifest target"
@@ -336,15 +373,48 @@ while IFS='	' read -r \
     codex_env_die "unsafe managed target denied"
   resource_target=$(codex_env_target_absolute "$resource_path") ||
     codex_env_die "invalid managed target path"
-  rendered_file="$APPLY_TMP/rendered-$resource_id"
-  codex_env_render_target \
-    "$ROOT/chezmoi" "$PROFILE_NAME" "$resource_target" "$rendered_file" ||
-    codex_env_die "unable to render managed target"
-  rendered_digest=$(
-    codex_env_sha256_file "$rendered_file"
-  ) || codex_env_die "unable to digest rendered target"
-  [ "sha256:$rendered_digest" = "$desired_digest" ] ||
-    codex_env_die "rendered target differs from the approved plan"
+  materialized_file="$APPLY_TMP/materialized-$resource_id"
+  case "$materializer" in
+    chezmoi)
+      codex_env_render_target \
+        "$ROOT/chezmoi" "$PROFILE_NAME" "$resource_target" \
+        "$materialized_file" ||
+        codex_env_die "unable to render managed target"
+      ;;
+    raw-copy)
+      [ "$source_digest" = "$desired_digest" ] ||
+        codex_env_die "raw-copy source digest differs from desired digest"
+      codex_env_assert_safe_source "$source_reference" ||
+        codex_env_die "raw-copy source became missing or unsafe"
+      source_file=$(codex_env_source_absolute "$source_reference") ||
+        codex_env_die "raw-copy source reference is invalid"
+      current_source_size=$(codex_env_file_size "$source_file") ||
+        codex_env_die "unable to size raw-copy source"
+      current_source_mode=$(codex_env_file_mode "$source_file") ||
+        codex_env_die "unable to inspect raw-copy source mode"
+      [ "$current_source_size" = "$source_size" ] &&
+        [ "$current_source_mode" = "$source_mode" ] ||
+        codex_env_die "raw-copy source metadata differs from the approved plan"
+      cp "$source_file" "$materialized_file" ||
+        codex_env_die "unable to snapshot raw-copy source"
+      chmod 600 "$materialized_file" ||
+        codex_env_die "unable to secure raw-copy source snapshot"
+      codex_env_assert_safe_source "$source_reference" ||
+        codex_env_die "raw-copy source became unsafe while snapshotting"
+      current_source_digest=$(codex_env_sha256_file "$source_file") ||
+        codex_env_die "unable to recheck raw-copy source"
+      [ "sha256:$current_source_digest" = "$source_digest" ] ||
+        codex_env_die "raw-copy source changed while snapshotting"
+      ;;
+    *)
+      codex_env_die "unsupported managed materializer"
+      ;;
+  esac
+  materialized_digest=$(
+    codex_env_sha256_file "$materialized_file"
+  ) || codex_env_die "unable to digest materialized target"
+  [ "sha256:$materialized_digest" = "$desired_digest" ] ||
+    codex_env_die "materialized target differs from the approved plan"
 
   pre_digest_json=null
   pre_mode_json=null
@@ -433,7 +503,12 @@ while IFS='	' read -r \
   resource_action \
   desired_digest \
   observed_exists \
-  observed_digest; do
+  observed_digest \
+  source_reference \
+  materializer \
+  source_digest \
+  source_size \
+  source_mode; do
   codex_env_assert_safe_target "$resource_path" ||
     codex_env_die "managed target became unsafe before apply"
   resource_target=$(codex_env_target_absolute "$resource_path") ||
@@ -458,9 +533,14 @@ while IFS='	' read -r \
   resource_action \
   desired_digest \
   observed_exists \
-  observed_digest; do
-  rendered_file="$APPLY_TMP/rendered-$resource_id"
-  if ! codex_env_atomic_install "$rendered_file" "$resource_path"; then
+  observed_digest \
+  source_reference \
+  materializer \
+  source_digest \
+  source_size \
+  source_mode; do
+  materialized_file="$APPLY_TMP/materialized-$resource_id"
+  if ! codex_env_atomic_install "$materialized_file" "$resource_path"; then
     resource_target=$(codex_env_target_absolute "$resource_path") || :
     if [ -n "${resource_target:-}" ] &&
       [ -f "$resource_target" ] &&
