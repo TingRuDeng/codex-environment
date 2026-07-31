@@ -1,7 +1,7 @@
 {
   "$schema": "../schemas/environment-contract.schema.json",
   "schema_version": 1,
-  "contract_version": "1.2.0",
+  "contract_version": "1.3.0",
   "platform": {
     "os": "darwin",
     "architectures": [
@@ -73,7 +73,15 @@
         "ownership": "merged",
         "activation": "opt-in",
         "materializer": "chezmoi",
-        "management_strategy": "merge-required"
+        "management_strategy": "merge-required",
+        "merge": {
+          "driver": "managed-section-v1",
+          "mode": "detect-only",
+          "marker_id": "codex-environment:global-agents",
+          "ownership_scope": "marker-bounded-region",
+          "proof_reference": "xdg:codex-environment/ownership/global-agents.json",
+          "proof_schema": "schemas/managed-section-ownership.schema.json"
+        }
       },
       {
         "id": "default-agent",

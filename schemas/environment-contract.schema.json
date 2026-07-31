@@ -272,6 +272,40 @@
                   "merge-required",
                   "observe-only"
                 ]
+              },
+              "merge": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "driver",
+                  "mode",
+                  "marker_id",
+                  "ownership_scope",
+                  "proof_reference",
+                  "proof_schema"
+                ],
+                "properties": {
+                  "driver": {
+                    "const": "managed-section-v1"
+                  },
+                  "mode": {
+                    "const": "detect-only"
+                  },
+                  "marker_id": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9][a-z0-9:-]*$"
+                  },
+                  "ownership_scope": {
+                    "const": "marker-bounded-region"
+                  },
+                  "proof_reference": {
+                    "type": "string",
+                    "pattern": "^xdg:codex-environment/ownership/[a-z0-9][a-z0-9-]*\\.json$"
+                  },
+                  "proof_schema": {
+                    "const": "schemas/managed-section-ownership.schema.json"
+                  }
+                }
               }
             },
             "allOf": [
@@ -315,6 +349,43 @@
                     },
                     "management_strategy": {
                       "const": "replace-after-adoption"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "ownership": {
+                      "const": "merged"
+                    }
+                  },
+                  "required": [
+                    "ownership"
+                  ]
+                },
+                "then": {
+                  "required": [
+                    "merge"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "required": [
+                    "merge"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "ownership": {
+                      "const": "merged"
+                    },
+                    "materializer": {
+                      "const": "chezmoi"
+                    },
+                    "management_strategy": {
+                      "const": "merge-required"
                     }
                   }
                 }

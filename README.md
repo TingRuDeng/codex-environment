@@ -2,7 +2,7 @@
 
 面向 macOS 的开源 Codex 环境契约与安全协调工具。它把公开工具、用户选择、本机状态和敏感信息分层管理，使环境可以先观察、再计划、经明确批准后只修改已认领的目标。
 
-当前版本为 v1.2 User-owned Desired Source：
+当前版本为 v1.3 Managed-section Detection：
 
 - `inventory`、`init`、`import`、`plan`、`update --check` 和 `migrate --check` 只读；
 - `apply` 只写 profile 显式选择且 ownership 为 `managed` 的目标；
@@ -77,7 +77,9 @@ AGENTS、`.codegraph/` 索引和 Stop Hook opt-in marker。它不会安装工具
 
 ## 受控写入
 
-v1.2 仍然默认零写入。`global-agents` 因缺少语义合并器保持 `merged`；
+v1.3 的 portable policy 仍默认关闭。`global-agents` 保持 `merged`，本版只增加
+exact-line 托管区段识别；即使标记有效，也不会授权 `apply` 写入、首次认领或
+创建 ownership proof。
 `default-agent` 使用用户自有完整 desired file，公开仓库不保存个人模型、未知
 TOML 键或 instructions。
 
@@ -138,7 +140,7 @@ profile 例如：
 `apply --approve`；工具不会把“生成计划”视为写入授权。
 
 v1.0 已成功写入的 `default-agent` run 仍可在目标未漂移、plan digest 与备份
-manifest 均有效时使用 v1.2 rollback 撤销。
+manifest 均有效时使用 v1.2 及后续版本的兼容 rollback 撤销。
 
 不要把 `plan.json` 或个人 profile 默认提交到公开仓库。兼容旧入口的
 `scripts/bootstrap --dry-run` 永远只读。
@@ -167,7 +169,7 @@ xdg:codex-environment
 - `manifests/`：声明产品边界、ownership、兼容范围、Skill 来源和研究边界。
 - `profiles/`：提供 fail-closed 默认 profile；个人 profile 应留在私有位置。
 - `schemas/`：定义公共 JSON 契约。
-- `migrations/`：登记 state schema 迁移；v1.2 当前 schema 仍为 1，无需伪造迁移。
+- `migrations/`：登记 state schema 迁移；v1.3 当前 schema 仍为 1，无需伪造迁移。
 - `chezmoi/`：渲染被显式选择的 portable policy，不直接接管整个目录。
 - XDG 用户源：保存用户自有完整 desired file，不属于仓库或发布产物。
 - `templates/`：提供不含个人数据的可复制请求模板。
@@ -187,7 +189,8 @@ xdg:codex-environment
 - 整个 `~/.codex`。
 
 `~/.codex/config.toml` 当前 ownership 为 `ignored`。`~/.codex/AGENTS.md` 为
-`merged`，在语义合并驱动完成前保持 `Blocked`。
+`merged`；`managed-section-v1` 只做确定性识别，所有 marker 状态仍
+`write_allowed=false`。
 `~/.codex/agents/default.toml` 为默认关闭的 `managed + raw-copy`；只有安全用户源、
 个人 profile、必要的 adopt 和精确 plan digest 同时满足时才可写。
 

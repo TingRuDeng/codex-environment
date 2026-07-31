@@ -4,6 +4,7 @@ set -eu
 CODEX_ENV_SCRIPT_DIR=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd)
 export CODEX_ENV_SCRIPT_DIR
 . "$CODEX_ENV_SCRIPT_DIR/lib/common.sh"
+. "$CODEX_ENV_SCRIPT_DIR/lib/managed-section.sh"
 
 ROOT=$(codex_env_repo_root)
 PROFILE="$ROOT/profiles/default.json"
@@ -95,6 +96,22 @@ jq -e '
     (.management_strategy == "replace-after-adoption" or
       .management_strategy == "merge-required" or
       .management_strategy == "observe-only") and
+    (
+      if .ownership == "merged" then
+        .materializer == "chezmoi" and
+        .management_strategy == "merge-required" and
+        .merge.driver == "managed-section-v1" and
+        .merge.mode == "detect-only" and
+        (.merge.marker_id | type == "string" and
+          test("^[a-z0-9][a-z0-9:-]*$")) and
+        .merge.ownership_scope == "marker-bounded-region" and
+        (.merge.proof_reference | type == "string" and
+          test("^xdg:codex-environment/ownership/[a-z0-9][a-z0-9-]*\\.json$")) and
+        .merge.proof_schema == "schemas/managed-section-ownership.schema.json"
+      else
+        (.merge? == null)
+      end
+    ) and
     (
       (
         .materializer == "chezmoi" and
@@ -248,12 +265,23 @@ record_input chezmoi/.chezmoiignore "$ROOT/chezmoi/.chezmoiignore"
 
 jq -r '
   .portable_policy.targets[] |
-  [.id, .path, .source, .ownership, .materializer, .management_strategy] |
+  [
+    .id,
+    .path,
+    .source,
+    .ownership,
+    .materializer,
+    .management_strategy,
+    (.merge.driver // ""),
+    (.merge.mode // ""),
+    (.merge.marker_id // "")
+  ] |
   @tsv
 ' "$ROOT/manifests/environment.json" >"$TARGETS_TSV"
 
 while IFS='	' read -r \
-  target_id target_path source_reference ownership materializer strategy; do
+  target_id target_path source_reference ownership materializer strategy \
+  merge_driver merge_mode merge_marker_id; do
   case "$materializer" in
     chezmoi)
       source_file="$ROOT/chezmoi/$source_reference"
@@ -291,12 +319,23 @@ jq -Rn '
 
 jq -r '
   .portable_policy.targets[] |
-  [.id, .path, .source, .ownership, .materializer, .management_strategy] |
+  [
+    .id,
+    .path,
+    .source,
+    .ownership,
+    .materializer,
+    .management_strategy,
+    (.merge.driver // ""),
+    (.merge.mode // ""),
+    (.merge.marker_id // "")
+  ] |
   @tsv
 ' "$ROOT/manifests/environment.json" >"$TARGETS_TSV"
 
 while IFS='	' read -r \
-  target_id target_path source_reference ownership materializer strategy; do
+  target_id target_path source_reference ownership materializer strategy \
+  merge_driver merge_mode merge_marker_id; do
     case "$target_path" in
       "~/"*)
         target_absolute="$HOME/${target_path#\~/}"
@@ -396,11 +435,57 @@ while IFS='	' read -r \
       case "$ownership" in
         merged)
           action=merge
-          condition=Blocked
-          what="The target requires a semantic merge."
-          why="No merge driver is available in the safe-observer phase."
-          risk=high
-          remediation="Define and test a source-preserving merge strategy before apply."
+          write_allowed=false
+          if [ "$observed_unsafe" = true ]; then
+            condition=Conflict
+            what="The merge target is a symbolic link or a non-regular file."
+            why="Managed-section detection only inspects regular files beneath ~/.codex."
+            risk=high
+            remediation="Replace the unsafe path manually, then regenerate the plan."
+          elif [ "$observed_exists" = false ]; then
+            condition=Missing
+            what="The opted-in merge target does not exist."
+            why="The detect-only managed-section driver never creates a user-owned file."
+            risk=medium
+            remediation="Create the file manually if desired; apply remains disabled for merged ownership."
+          elif [ "$merge_driver" != managed-section-v1 ] ||
+            [ "$merge_mode" != detect-only ] ||
+            [ -z "$merge_marker_id" ]; then
+            condition=Blocked
+            what="The target requires an unsupported merge contract."
+            why="Only managed-section-v1 detection is implemented in this development phase."
+            risk=high
+            remediation="Use the reviewed detect-only merge contract before regenerating the plan."
+          else
+            managed_section_state=$(codex_env_managed_section_state \
+              "$target_absolute" "$merge_marker_id")
+            case "$managed_section_state" in
+              valid)
+                condition=Blocked
+                what="A valid managed section was detected."
+                why="The detector recognizes the exact marker pair, but merged writes and ownership proof are not active."
+                risk=medium
+                remediation="Keep the target user-owned until a later release implements verified merge writes."
+                ;;
+              absent)
+                condition=Conflict
+                what="No managed-section marker pair was found."
+                why="Unmarked content is user-owned and cannot be claimed by codex-environment."
+                risk=high
+                remediation="Do not add markers unless intentionally opting in to the documented contract."
+                ;;
+              missing-begin | missing-end | duplicate | nested | reversed)
+                condition=Conflict
+                what="The managed-section markers are invalid."
+                why="The detector classified the marker structure as $managed_section_state."
+                risk=high
+                remediation="Repair the exact marker structure manually; apply remains disabled."
+                ;;
+              *)
+                codex_env_die "unsupported managed-section state: $managed_section_state"
+                ;;
+            esac
+          fi
           ;;
         managed)
           if [ "$observed_unsafe" = true ]; then

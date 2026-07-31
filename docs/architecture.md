@@ -109,7 +109,10 @@ lock/owner.json                 # 只在运行期间存在
 
 ### `~/.codex/AGENTS.md`
 
-ownership 为 `merged`。现有 chezmoi 文件只是候选 source；在语义合并和 source map 未实现前，即使 profile 启用也必须报告 `Blocked`。
+ownership 为 `merged`。v1.2 发布版仍因缺少语义合并器而统一报告 `Blocked`。
+v1.3 第一阶段加入 exact-line `managed-section-v1` 只读识别：缺失目标为
+`Missing`，未标记或非法标记为 `Conflict`，唯一有效标记对为 `Blocked`。该阶段
+不写目标、不创建 ownership proof，也不允许 `--adopt global-agents`。
 
 ### `~/.codex/agents/default.toml`
 
@@ -140,7 +143,7 @@ desired inputs + local observation + rendered result
 
 ## 受控事务
 
-v1.2 的 target mutation 顺序：
+v1.2 引入且 v1.3 沿用的 target mutation 顺序：
 
 ```text
 validate contract and approved plan
@@ -164,7 +167,7 @@ rename 之间制造的竞争，也不能让多个文件同时提交。独占工�
 raw-copy 受控快照、原子单文件替换、run journal 和不可变备份用于缩小并暴露
 这一风险。
 
-v1.0 已成功写入、且尚未回滚的 `default-agent` run 可以通过 v1.2 rollback
+v1.0 已成功写入、且尚未回滚的 `default-agent` run 可以通过 v1.2 及后续兼容 rollback
 恢复。兼容检查仍要求当前 manifest 中存在同 ID、同路径的 managed 目标，且原
 plan digest、备份 manifest 和未漂移目标全部有效。
 
@@ -174,7 +177,7 @@ plan digest、备份 manifest 和未漂移目标全部有效。
 
 版本有三个独立轴：
 
-- tool/contract version：语义化版本，当前 `1.2.0`；
+- tool/contract version：语义化版本，当前 `1.3.0`；
 - JSON document `schema_version`：某一文档结构的版本；
 - local `state_schema_version`：本机状态布局，当前为 1。
 
@@ -202,6 +205,8 @@ GitHub workflow 使用固定 commit SHA 的官方 checkout action，并只在 ta
   run 的受限 rollback 兼容路径。
 - v1.2：以固定 XDG 用户源和摘要绑定快照重新开放 `default-agent` 的显式
   raw-copy 物化，不把个人内容带入公开 Git。
+- v1.3：为 `global-agents` 加入确定性托管区段契约和只读 marker
+  识别；写入、首次认领和 ownership proof 仍未启用。
 
 ## 项目级工具策略
 

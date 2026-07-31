@@ -2,7 +2,7 @@
 
 ## 平台
 
-| 能力 | v1.2 支持状态 |
+| 能力 | v1.3 支持状态 |
 |---|---|
 | macOS arm64 | 支持 |
 | macOS x86_64 | 支持 |
@@ -25,9 +25,13 @@
 
 Homebrew 只用于声明和检查工具集合；核心命令不会自动安装、升级或删除 Homebrew 软件。
 
-v1.2 的 `default-agent` 是默认关闭的 `managed + raw-copy` 目标。安全固定 XDG
+v1.3 的 `default-agent` 是默认关闭的 `managed + raw-copy` 目标。安全固定 XDG
 用户源、个人 profile、既有文件 adopt 和精确 plan digest 必须同时满足；v1.0
 历史 run 仍可在摘要、路径和未漂移检查全部通过时撤销。
+
+v1.3 的 `global-agents` 托管区段能力仅提供 exact-line marker 检测。
+缺失、无标记、非法标记和有效标记均不产生写权限，不改变上表的 v1.3 发布支持
+边界。
 
 ## Codex 与在线服务
 

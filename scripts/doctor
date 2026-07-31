@@ -46,6 +46,7 @@ for required_file in \
   docs/adr/0004-optional-external-research-evidence.md \
   docs/adr/0005-observe-user-owned-default-agent.md \
   docs/adr/0006-user-owned-raw-copy-source.md \
+  docs/adr/0007-deterministic-managed-section-detection.md \
   manifests/environment.json \
   manifests/compatibility.json \
   manifests/research.json \
@@ -65,6 +66,7 @@ for required_file in \
   schemas/update-report.schema.json \
   schemas/migration-report.schema.json \
   schemas/state-metadata.schema.json \
+  schemas/managed-section-ownership.schema.json \
   schemas/research-contract.schema.json \
   chezmoi/.chezmoidata.json \
   chezmoi/.chezmoiignore \
@@ -76,6 +78,7 @@ for required_file in \
   scripts/update \
   scripts/migrate-state \
   scripts/release-check \
+  scripts/lib/managed-section.sh \
   scripts/lib/transaction.sh; do
   if [ -f "$ROOT/$required_file" ]; then
     pass "required file: $required_file"
@@ -104,6 +107,7 @@ for json_file in \
   "$ROOT/schemas/update-report.schema.json" \
   "$ROOT/schemas/migration-report.schema.json" \
   "$ROOT/schemas/state-metadata.schema.json" \
+  "$ROOT/schemas/managed-section-ownership.schema.json" \
   "$ROOT/schemas/research-contract.schema.json" \
   "$ROOT/chezmoi/.chezmoidata.json"; do
   if codex_env_json_lint "$json_file"; then
@@ -114,6 +118,25 @@ for json_file in \
 done
 
 if codex_env_use_jq; then
+  if jq -e '
+    .type == "object" and
+    .additionalProperties == false and
+    .properties.schema_version.const == 1 and
+    .properties.driver.const == "managed-section-v1" and
+    .properties.ownership_scope.const == "marker-bounded-region" and
+    (.required | index("resource_id")) and
+    (.required | index("target")) and
+    (.required | index("marker_id")) and
+    (.required | index("managed_region_digest")) and
+    (.required | index("source_digest")) and
+    (.required | index("applied_output_digest")) and
+    .["$defs"].sha256.pattern == "^sha256:[0-9a-f]{64}$"
+  ' "$ROOT/schemas/managed-section-ownership.schema.json" >/dev/null; then
+    pass "managed-section ownership schema invariants"
+  else
+    fail "managed-section ownership schema invariants"
+  fi
+
   if jq -e '
     .schema_version == 1 and
     (keys | sort) == [
@@ -327,7 +350,38 @@ if codex_env_use_jq; then
       ) and
       (.management_strategy == "replace-after-adoption" or
        .management_strategy == "merge-required" or
-       .management_strategy == "observe-only")
+       .management_strategy == "observe-only") and
+      (
+        if .ownership == "merged" then
+          .materializer == "chezmoi" and
+          .management_strategy == "merge-required" and
+          .merge.driver == "managed-section-v1" and
+          .merge.mode == "detect-only" and
+          (.merge.marker_id | type == "string" and
+            test("^[a-z0-9][a-z0-9:-]*$")) and
+          .merge.ownership_scope == "marker-bounded-region" and
+          (.merge.proof_reference | type == "string" and
+            test("^xdg:codex-environment/ownership/[a-z0-9][a-z0-9-]*\\.json$")) and
+          .merge.proof_schema == "schemas/managed-section-ownership.schema.json"
+        else
+          (.merge? == null)
+        end
+      )
+    ) and
+    any(.portable_policy.targets[];
+      .id == "global-agents" and
+      .path == "~/.codex/AGENTS.md" and
+      .source == "dot_codex/AGENTS.md.tmpl" and
+      .ownership == "merged" and
+      .activation == "opt-in" and
+      .materializer == "chezmoi" and
+      .management_strategy == "merge-required" and
+      .merge.driver == "managed-section-v1" and
+      .merge.mode == "detect-only" and
+      .merge.marker_id == "codex-environment:global-agents" and
+      .merge.ownership_scope == "marker-bounded-region" and
+      .merge.proof_reference == "xdg:codex-environment/ownership/global-agents.json" and
+      .merge.proof_schema == "schemas/managed-section-ownership.schema.json"
     ) and
     any(.portable_policy.targets[];
       .id == "default-agent" and
@@ -454,7 +508,14 @@ else
     [ "$(codex_env_json_get "$ROOT/manifests/environment.json" lifecycle.mode)" = controlled-reconciler ] &&
     [ "$(codex_env_json_get "$ROOT/manifests/environment.json" lifecycle.mutations_enabled)" = true ] &&
     [ "$(codex_env_json_get "$ROOT/manifests/environment.json" state.reference)" = xdg:codex-environment ] &&
-    [ "$(codex_env_json_get "$ROOT/manifests/environment.json" state.tracked_in_git)" = false ]; then
+    [ "$(codex_env_json_get "$ROOT/manifests/environment.json" state.tracked_in_git)" = false ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/environment.json" portable_policy.targets.0.id)" = global-agents ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/environment.json" portable_policy.targets.0.merge.driver)" = managed-section-v1 ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/environment.json" portable_policy.targets.0.merge.mode)" = detect-only ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/environment.json" portable_policy.targets.0.merge.marker_id)" = codex-environment:global-agents ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/environment.json" portable_policy.targets.0.merge.ownership_scope)" = marker-bounded-region ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/environment.json" portable_policy.targets.0.merge.proof_reference)" = xdg:codex-environment/ownership/global-agents.json ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/environment.json" portable_policy.targets.0.merge.proof_schema)" = schemas/managed-section-ownership.schema.json ]; then
     pass "environment contract invariants (plutil fallback)"
   else
     fail "environment contract invariants"
