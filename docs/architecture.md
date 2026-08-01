@@ -189,7 +189,7 @@ plan digest、备份 manifest 和未漂移目标全部有效。
 
 版本有三个独立轴：
 
-- tool/contract version：语义化版本，当前 `1.6.0`；
+- tool/contract version：语义化版本，当前 `1.6.1`；
 - JSON document `schema_version`：某一文档结构的版本；
 - local `state_schema_version`：本机状态布局，当前为 1。
 
@@ -230,6 +230,8 @@ GitHub workflow 使用固定 commit SHA 的官方 checkout action，并只在 ta
 - v1.6：为 `global-agents` 开放显式认领的 proof-gated managed-section 写入；新增
   ownership proof v2、backup manifest v2、有序目标/proof 补偿事务、崩溃恢复入口和
   release archive 隔离消费者烟测。
+- v1.6.1：补充 `global-agents` 的 exact marker、复杂既有规则 opt-out 和显式认领
+  onboarding，并让计划中的冲突修复提示直接区分“保持用户自管”与“安全 opt-in”。
 
 ## 项目级工具策略
 

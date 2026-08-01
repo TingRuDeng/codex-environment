@@ -32,7 +32,7 @@ pass "doctor validates the pre-jq bootstrap path with plutil"
 
 jq -e '
   .schema_version == 1 and
-  .contract_version == "1.6.0" and
+  .contract_version == "1.6.1" and
   .role == "optional-external-evidence" and
   .research_method.reference_implementation == "chatgpt-deep-research" and
   .runtime.core_required == false and
@@ -58,7 +58,7 @@ jq -e '
   fail "optional research contract widened the runtime or authority boundary"
 jq -e '
   .schema_version == 1 and
-  .contract_version == "1.6.0" and
+  .contract_version == "1.6.1" and
   .role == "optional-external-advisor" and
   .binding.project_label_source == "exact-local-project-label" and
   .binding.title_template == "<PROJECT_LABEL>-<ADVISOR_TYPE>" and
@@ -447,7 +447,9 @@ printf '%s\n' "$merged_plan_json" | jq -e '
   any(.resources[];
     .ownership == "merged" and
     .condition == "Missing" and
-    .write_allowed == false
+    .write_allowed == false and
+    .explanation.remediation ==
+      "If opting in, create a regular file with the documented exact empty marker pair; otherwise remove global-agents from the profile, then regenerate the plan."
   )
 ' >/dev/null || fail "merged profile did not fail closed"
 pass "missing merged target remains read-only"
@@ -972,7 +974,7 @@ jq -e '
 jq -e '
   .schema_version == 1 and
   .state_schema_version == 1 and
-  .created_by_version == "1.6.0"
+  .created_by_version == "1.6.1"
 ' "$SUCCESS_STATE/state-metadata.json" >/dev/null ||
   fail "successful apply did not record state compatibility metadata"
 jq -e '
@@ -1113,6 +1115,11 @@ pass "merged ownership remains read-only"
 MARKER_BEGIN='<!-- codex-environment:global-agents:managed-section-v1 BEGIN -->'
 MARKER_END='<!-- codex-environment:global-agents:managed-section-v1 END -->'
 MARKER_ID=codex-environment:global-agents
+[ "$(grep -Fxc "$MARKER_BEGIN" "$ROOT/README.md")" -eq 1 ] ||
+  fail "README does not publish exactly one canonical BEGIN marker"
+[ "$(grep -Fxc "$MARKER_END" "$ROOT/README.md")" -eq 1 ] ||
+  fail "README does not publish exactly one canonical END marker"
+pass "README publishes the canonical managed-section marker pair"
 
 WRITER_CASE="$TEST_TMP/v16-managed-section-writer"
 mkdir -p "$WRITER_CASE"
@@ -1298,34 +1305,41 @@ for marker_state in valid absent missing-begin missing-end duplicate nested reve
       printf '%s\nmanaged\n%s\n' "$MARKER_BEGIN" "$MARKER_END" \
         >"$MARKER_TARGET"
       marker_condition=Conflict
+      marker_remediation="Restore the marker-bounded content to empty or byte-identical desired content before explicit adoption, or remove global-agents from the profile; then regenerate the plan."
       ;;
     absent)
       printf '%s\n' 'user-owned content' >"$MARKER_TARGET"
       marker_condition=Conflict
+      marker_remediation="Keep the file user-managed by removing global-agents from the profile, or intentionally add the documented exact empty marker pair after reconciling overlapping rules."
       ;;
     missing-begin)
       printf '%s\n' "$MARKER_END" >"$MARKER_TARGET"
       marker_condition=Conflict
+      marker_remediation="Keep the file user-managed by removing global-agents from the profile, or repair it to one documented exact BEGIN/END pair while preserving outside bytes; apply remains disabled until then."
       ;;
     missing-end)
       printf '%s\n' "$MARKER_BEGIN" >"$MARKER_TARGET"
       marker_condition=Conflict
+      marker_remediation="Keep the file user-managed by removing global-agents from the profile, or repair it to one documented exact BEGIN/END pair while preserving outside bytes; apply remains disabled until then."
       ;;
     duplicate)
       printf '%s\n%s\n%s\n%s\n' \
         "$MARKER_BEGIN" "$MARKER_END" "$MARKER_BEGIN" "$MARKER_END" \
         >"$MARKER_TARGET"
       marker_condition=Conflict
+      marker_remediation="Keep the file user-managed by removing global-agents from the profile, or repair it to one documented exact BEGIN/END pair while preserving outside bytes; apply remains disabled until then."
       ;;
     nested)
       printf '%s\n%s\n%s\n%s\n' \
         "$MARKER_BEGIN" "$MARKER_BEGIN" "$MARKER_END" "$MARKER_END" \
         >"$MARKER_TARGET"
       marker_condition=Conflict
+      marker_remediation="Keep the file user-managed by removing global-agents from the profile, or repair it to one documented exact BEGIN/END pair while preserving outside bytes; apply remains disabled until then."
       ;;
     reversed)
       printf '%s\n%s\n' "$MARKER_END" "$MARKER_BEGIN" >"$MARKER_TARGET"
       marker_condition=Conflict
+      marker_remediation="Keep the file user-managed by removing global-agents from the profile, or repair it to one documented exact BEGIN/END pair while preserving outside bytes; apply remains disabled until then."
       ;;
   esac
   detected_state=$(
@@ -1347,13 +1361,15 @@ for marker_state in valid absent missing-begin missing-end duplicate nested reve
     "$TRANSACTION_PLAN" --json --for-apply \
     --profile "$ROOT/tests/fixtures/merged-profile.json" >"$MARKER_PLAN"
   jq -e \
-    --arg condition "$marker_condition" '
+    --arg condition "$marker_condition" \
+    --arg remediation "$marker_remediation" '
       .mutations.allowed == false and
       any(.resources[];
         .id == "global-agents" and
         .action == "merge" and
         .condition == $condition and
-        .write_allowed == false
+        .write_allowed == false and
+        .explanation.remediation == $remediation
       )
     ' "$MARKER_PLAN" >/dev/null ||
     fail "managed-section plan did not fail closed for $marker_state"
@@ -1387,18 +1403,21 @@ for evidence_case in empty matching conflict; do
       evidence_condition=Blocked
       evidence_eligible=true
       evidence_basis=empty-region
+      evidence_remediation="After reviewing outside bytes and overlap risk, regenerate the apply plan with --adopt global-agents and approve its exact digest."
       ;;
     matching)
       cp "$EVIDENCE_DESIRED_REGION" "$EVIDENCE_REGION"
       evidence_condition=Blocked
       evidence_eligible=true
       evidence_basis=matching-region
+      evidence_remediation="After reviewing outside bytes and overlap risk, regenerate the apply plan with --adopt global-agents and approve its exact digest."
       ;;
     conflict)
       printf 'user-owned conflicting region\n' >"$EVIDENCE_REGION"
       evidence_condition=Conflict
       evidence_eligible=false
       evidence_basis=content-conflict
+      evidence_remediation="Restore the marker-bounded content to empty or byte-identical desired content before explicit adoption, or remove global-agents from the profile; then regenerate the plan."
       ;;
   esac
   {
@@ -1446,6 +1465,7 @@ for evidence_case in empty matching conflict; do
     --arg condition "$evidence_condition" \
     --argjson eligible "$evidence_eligible" \
     --arg basis "$evidence_basis" \
+    --arg remediation "$evidence_remediation" \
     --arg observed_target_digest "sha256:$evidence_target_digest_before" \
     --arg observed_region_digest "$evidence_observed_region_digest" \
     --arg desired_region_digest "$evidence_desired_region_digest" \
@@ -1457,6 +1477,7 @@ for evidence_case in empty matching conflict; do
       $resource.action == "merge" and
       $resource.condition == $condition and
       $resource.write_allowed == false and
+      $resource.explanation.remediation == $remediation and
       $resource.observed.digest == $observed_target_digest and
       $resource.desired_digest == $rendered_target_digest and
       $resource.merge_evidence.driver == "managed-section-v1" and
@@ -2354,8 +2375,8 @@ V10_UPDATE=$(
 )
 printf '%s\n' "$V10_UPDATE" | jq -e '
   .mode == "read-only" and
-  .current.version == "1.6.0" and
-  .candidate.version == "1.6.0" and
+  .current.version == "1.6.1" and
+  .candidate.version == "1.6.1" and
   .condition == "Ready" and
   .action == "none" and
   .state.compatible == true and
@@ -2486,8 +2507,8 @@ if HOME="$V10_CASE/home" \
   fail "update accepted different release inputs under the current version"
 fi
 jq -e '
-  .current.version == "1.6.0" and
-  .candidate.version == "1.6.0" and
+  .current.version == "1.6.1" and
+  .candidate.version == "1.6.1" and
   .condition == "Blocked" and
   .action == "blocked" and
   .explanation.risk == "high"
@@ -2534,7 +2555,7 @@ CANDIDATE_UPDATE=$(
     "$ROOT/scripts/update" --check --candidate "$CANDIDATE" --json
 )
 printf '%s\n' "$CANDIDATE_UPDATE" | jq -e '
-  .current.version == "1.6.0" and
+  .current.version == "1.6.1" and
   .candidate.version == "1.7.0" and
   .condition == "Ready" and
   .action == "upgrade" and

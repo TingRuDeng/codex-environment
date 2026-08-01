@@ -5,6 +5,22 @@ public contract at 1.0.0.
 
 ## [Unreleased]
 
+## 1.6.1 - 2026-08-01
+
+### Added
+
+- Added exact `global-agents` marker examples and a stepwise onboarding path
+  that distinguishes safe opt-in from keeping complex existing rules user-owned.
+- Added regression assertions for actionable missing-target, absent-marker,
+  invalid-marker and conflicting-content remediation.
+
+### Changed
+
+- Plan remediation now presents explicit opt-out and proof-gated opt-in choices
+  without creating files, inserting markers or claiming unknown content.
+- Refined the public `AGENTS.md` template with compact progress reporting,
+  clearer execution gates and explicit observable fallback constraints.
+
 ## 1.6.0 - 2026-08-01
 
 ### Added

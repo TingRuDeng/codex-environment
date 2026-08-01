@@ -2,7 +2,7 @@
 
 ## 平台
 
-| 能力 | v1.6 支持状态 |
+| 能力 | v1.6.1 支持状态 |
 |---|---|
 | macOS arm64 | 支持 |
 | macOS x86_64 | 支持 |
@@ -35,6 +35,11 @@ v1.6 的 `global-agents` 使用 exact-line marker 和 ownership proof v2。首�
 只接受空区段或逐字节等于 desired 的区段，并要求显式 adopt 与精确 plan digest；
 后续写入要求 active proof 与当前区段 baseline 一致。proof 缺失但未认领、损坏、
 漂移、不安全以及 marker 非法时均不产生写权限。
+
+现有复杂或与公开模板重叠的全局规则应保持 opt-out：个人 profile 不选择
+`global-agents`，也不添加 marker。选择 opt-in 时，用户必须先备份并手工加入文档中
+给出的唯一 exact-line 空 marker pair，再审查带 `--adopt global-agents` 的计划；工具
+不会创建用户文件、插入 marker、移动既有内容或自动解决未知非空区段。
 
 ## Codex 与在线服务
 

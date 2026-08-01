@@ -465,7 +465,7 @@ while IFS='	' read -r \
             what="The opted-in merge target does not exist."
             why="The managed-section driver never creates a user-owned file or inserts markers."
             risk=medium
-            remediation="Create the file and exact marker pair manually, then regenerate the plan."
+            remediation="If opting in, create a regular file with the documented exact empty marker pair; otherwise remove $target_id from the profile, then regenerate the plan."
           elif [ "$merge_driver" != managed-section-v1 ] ||
             [ "$merge_mode" != proof-gated-write ] ||
             [ -z "$merge_marker_id" ] ||
@@ -608,13 +608,13 @@ while IFS='	' read -r \
                       what="The managed section is eligible for explicit adoption."
                       why="No ownership proof exists and marker presence alone never grants ownership."
                       risk=medium
-                      remediation="Regenerate the apply plan with --adopt for this resource after reviewing the region evidence."
+                      remediation="After reviewing outside bytes and overlap risk, regenerate the apply plan with --adopt $target_id and approve its exact digest."
                     else
                       condition=Conflict
                       what="The managed section contains unknown non-empty content."
                       why="Content that differs from the desired region cannot be adopted or overwritten."
                       risk=high
-                      remediation="Reconcile the marker-bounded content manually before regenerating the plan."
+                      remediation="Restore the marker-bounded content to empty or byte-identical desired content before explicit adoption, or remove $target_id from the profile; then regenerate the plan."
                     fi
                     ;;
                   valid)
@@ -730,14 +730,14 @@ while IFS='	' read -r \
                 what="No managed-section marker pair was found."
                 why="Unmarked content is user-owned and cannot be claimed by codex-environment."
                 risk=high
-                remediation="Do not add markers unless intentionally opting in to the documented contract."
+                remediation="Keep the file user-managed by removing $target_id from the profile, or intentionally add the documented exact empty marker pair after reconciling overlapping rules."
                 ;;
               missing-begin | missing-end | duplicate | nested | reversed)
                 condition=Conflict
                 what="The managed-section markers are invalid."
                 why="The detector classified the marker structure as $managed_section_state."
                 risk=high
-                remediation="Repair the exact marker structure manually; apply remains disabled."
+                remediation="Keep the file user-managed by removing $target_id from the profile, or repair it to one documented exact BEGIN/END pair while preserving outside bytes; apply remains disabled until then."
                 ;;
               *)
                 codex_env_die "unsupported managed-section state: $managed_section_state"

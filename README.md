@@ -2,7 +2,7 @@
 
 面向 macOS 的开源 Codex 环境契约与安全协调工具。它把公开工具、用户选择、本机状态和敏感信息分层管理，使环境可以先观察、再计划、经明确批准后只修改已认领的目标。
 
-当前版本为 v1.6 Managed-section Ownership Transactions：
+当前版本为 v1.6.1 Managed-section Onboarding Guidance：
 
 - `inventory`、`init`、`import`、`plan`、`update --check` 和 `migrate --check` 只读；
 - `apply` 只写 profile 显式选择的 `managed` 目标，或显式首次认领/已有 active
@@ -107,6 +107,39 @@ marker 内字节。目标与 proof 使用同一 run 和 backup manifest v2 做�
 `default-agent` 使用用户自有完整 desired file，公开仓库不保存个人模型、未知
 TOML 键或 instructions。
 
+### `global-agents` 显式启用
+
+如果现有 `~/.codex/AGENTS.md` 已经包含完整的个人规范，或它与本仓库模板存在
+重复、冲突或不确定的覆盖关系，推荐保持用户自管：不要在个人 profile 中选择
+`global-agents`，也不要为了消除 `Conflict` 自动添加 marker。这是正常的 opt-out，
+不会影响其他本地核心能力。
+
+只有明确希望把本仓库公开模板放入一个专用受管区段时才 opt in。marker 必须各自
+独占一行、全文只出现一对，且大小写和空格逐字节如下：
+
+```markdown
+<!-- codex-environment:global-agents:managed-section-v1 BEGIN -->
+<!-- codex-environment:global-agents:managed-section-v1 END -->
+```
+
+marker 之外的全部字节始终由用户管理。由于首次添加或移动 marker 是用户手工编辑，
+应先自行备份现有文件并确认受管区段不会与外部规则重复。推荐从空区段开始；非空
+区段只有逐字节等于当前 desired 内容时才可认领，未知非空内容始终保持 `Conflict`。
+
+个人 profile 必须显式包含 `global-agents`。随后生成一次带独立认领意图的 apply
+plan：
+
+```sh
+./scripts/plan --json --for-apply \
+  --profile /path/to/private-profile.json \
+  --adopt global-agents \
+  >"${TMPDIR:-/tmp}/codex-environment-global-agents-plan.json"
+```
+
+只在确认 `merge_evidence.adoption.eligible=true`、认领依据、marker 外内容和完整 diff
+均符合预期后，才把该计划的精确 `plan_digest` 传给 `apply --approve`。已有 active
+proof 的后续更新不得再次使用 `--adopt`。
+
 固定逻辑源为：
 
 ```text
@@ -194,7 +227,7 @@ xdg:codex-environment
 - `manifests/`：声明产品边界、ownership、兼容范围、Skill 来源、顾问和研究边界。
 - `profiles/`：提供 fail-closed 默认 profile；个人 profile 应留在私有位置。
 - `schemas/`：定义公共 JSON 契约。
-- `migrations/`：登记 state schema 迁移；v1.6 当前 schema 仍为 1，无需伪造迁移。
+- `migrations/`：登记 state schema 迁移；v1.6.1 当前 schema 仍为 1，无需伪造迁移。
 - `chezmoi/`：渲染被显式选择的 portable policy，不直接接管整个目录。
 - XDG 用户源：保存用户自有完整 desired file，不属于仓库或发布产物。
 - `templates/`：提供不含个人数据的可复制请求模板。
