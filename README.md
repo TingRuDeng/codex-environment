@@ -2,13 +2,15 @@
 
 面向 macOS 的开源 Codex 环境契约与安全协调工具。它把公开工具、用户选择、本机状态和敏感信息分层管理，使环境可以先观察、再计划、经明确批准后只修改已认领的目标。
 
-当前版本为 v1.5 Advisor Reliability Runtime：
+当前版本为 v1.6 Managed-section Ownership Transactions：
 
 - `inventory`、`init`、`import`、`plan`、`update --check` 和 `migrate --check` 只读；
-- `apply` 只写 profile 显式选择且 ownership 为 `managed` 的目标；
-- 既有文件必须逐项 `--adopt`，再批准精确 plan digest；
+- `apply` 只写 profile 显式选择的 `managed` 目标，或显式首次认领/已有 active
+  proof 的 `merged` 区段；
+- 首次接管既有目标或区段必须逐项 `--adopt`，再批准精确 plan digest；
 - 每次写入都有独占锁、stale-plan 校验、备份、原子替换、Doctor 和回滚状态；
-- `merged`、`imported`、`ignored`、凭据、运行态和机器专属配置不会被覆盖；
+- 未认领的 `merged`、marker 外用户内容、`imported`、`ignored`、凭据、运行态和
+  机器专属配置不会被覆盖；
 - `default-agent` 可从固定 XDG 用户源逐字节物化，私人内容不进入公开仓库；
 - 外部顾问按精确项目 label 和固定顾问类型绑定，核心不依赖具体 provider；
 - 可选顾问运行时用哈希账本、single-flight 和 `UNKNOWN` 对账门禁阻止重复发送；
@@ -43,8 +45,8 @@ Public Tool
 `advisory-only`，由 Codex 或维护者在本地复核，不能直接修改文件、Git 或发布。
 具体边界见 [可选外部顾问层](docs/advisors.md)。
 
-v1.5 还提供不含 provider 传输的可选可靠性控制面。它只在 XDG state 中保存请求和
-回复摘要、状态、错误分类与时间戳；原生发送结果含糊时进入 `UNKNOWN`，必须先按
+自 v1.5 起还提供不含 provider 传输的可选可靠性控制面。它只在 XDG state 中保存
+请求和回复摘要、状态、错误分类与时间戳；原生发送结果含糊时进入 `UNKNOWN`，必须先按
 `REQUEST_ID` 对账，明确未提交后才允许 Chrome 最后兜底。具体协议见
 [可选顾问可靠性运行时](docs/advisor-runtime.md)。
 
@@ -98,9 +100,10 @@ AGENTS、`.codegraph/` 索引和 Stop Hook opt-in marker。它不会安装工具
 
 ## 受控写入
 
-v1.5 的 portable policy 仍默认关闭。`global-agents` 保持 `merged`，沿用 v1.3
-的 exact-line 托管区段识别；即使标记有效，也不会授权 `apply` 写入、首次认领
-或创建 ownership proof。
+v1.6 的 portable policy 仍默认关闭。`global-agents` 保持 `merged`，并升级为
+`proof-gated-write`：首次只接受空区段或逐字节等于 desired 的区段，且必须显式
+`--adopt global-agents`；已有 active proof 时只允许更新与 proof baseline 一致的
+marker 内字节。目标与 proof 使用同一 run 和 backup manifest v2 做有序补偿恢复。
 `default-agent` 使用用户自有完整 desired file，公开仓库不保存个人模型、未知
 TOML 键或 instructions。
 
@@ -191,7 +194,7 @@ xdg:codex-environment
 - `manifests/`：声明产品边界、ownership、兼容范围、Skill 来源、顾问和研究边界。
 - `profiles/`：提供 fail-closed 默认 profile；个人 profile 应留在私有位置。
 - `schemas/`：定义公共 JSON 契约。
-- `migrations/`：登记 state schema 迁移；v1.5 当前 schema 仍为 1，无需伪造迁移。
+- `migrations/`：登记 state schema 迁移；v1.6 当前 schema 仍为 1，无需伪造迁移。
 - `chezmoi/`：渲染被显式选择的 portable policy，不直接接管整个目录。
 - XDG 用户源：保存用户自有完整 desired file，不属于仓库或发布产物。
 - `templates/`：提供不含个人数据的可复制请求模板。
@@ -212,8 +215,8 @@ xdg:codex-environment
 - 整个 `~/.codex`。
 
 `~/.codex/config.toml` 当前 ownership 为 `ignored`。`~/.codex/AGENTS.md` 为
-`merged`；`managed-section-v1` 只做确定性识别，所有 marker 状态仍
-`write_allowed=false`。
+`merged`；`managed-section-v1` 只在 proof 不存在且显式认领条件满足，或 active
+proof 与当前区段一致时开放 marker 内写入，其他状态均 fail closed。
 `~/.codex/agents/default.toml` 为默认关闭的 `managed + raw-copy`；只有安全用户源、
 个人 profile、必要的 adopt 和精确 plan digest 同时满足时才可写。
 

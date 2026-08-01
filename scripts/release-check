@@ -91,6 +91,10 @@ if tar -tf "$OUTPUT_DIR/$ARCHIVE_NAME" |
   codex_env_die "release archive contains a user desired-source directory"
 fi
 
+"$ROOT/scripts/release-smoke" \
+  --archive "$OUTPUT_DIR/$ARCHIVE_NAME" \
+  --version "$VERSION"
+
 (
   CDPATH= cd -P -- "$OUTPUT_DIR"
   ARCHIVE_DIGEST=$(codex_env_sha256_file "$ARCHIVE_NAME")

@@ -1,0 +1,193 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:codex-environment:schema:backup-manifest:2",
+  "title": "Backup manifest v2",
+  "description": "Ordered transactional backup members for managed targets and marker-bounded ownership proofs.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "run_id",
+    "plan_digest",
+    "manifest_digest",
+    "created_at",
+    "resources"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 2
+    },
+    "run_id": {
+      "type": "string",
+      "pattern": "^[0-9]{8}T[0-9]{6}Z-[0-9]+-[0-9a-f]{12}$"
+    },
+    "plan_digest": {
+      "$ref": "#/$defs/sha256"
+    },
+    "manifest_digest": {
+      "$ref": "#/$defs/sha256"
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "resources": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "role",
+          "reference",
+          "write_required",
+          "pre_exists",
+          "pre_digest",
+          "pre_mode",
+          "backup_file",
+          "applied_digest"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]*$"
+          },
+          "role": {
+            "enum": [
+              "managed-target",
+              "managed-section-target",
+              "ownership-proof"
+            ]
+          },
+          "reference": {
+            "type": "string"
+          },
+          "write_required": {
+            "type": "boolean"
+          },
+          "pre_exists": {
+            "type": "boolean"
+          },
+          "pre_digest": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/sha256"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pre_mode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-7]{3,4}$"
+          },
+          "backup_file": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^files/[a-z0-9][a-z0-9-]*$"
+          },
+          "applied_digest": {
+            "$ref": "#/$defs/sha256"
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "role": {
+                  "enum": [
+                    "managed-target",
+                    "managed-section-target"
+                  ]
+                }
+              },
+              "required": [
+                "role"
+              ]
+            },
+            "then": {
+              "properties": {
+                "reference": {
+                  "pattern": "^~/\\.codex/"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "role": {
+                  "const": "ownership-proof"
+                }
+              },
+              "required": [
+                "role"
+              ]
+            },
+            "then": {
+              "properties": {
+                "reference": {
+                  "pattern": "^xdg:codex-environment/ownership/[a-z0-9][a-z0-9-]*\\.json$"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "pre_exists": {
+                  "const": true
+                }
+              },
+              "required": [
+                "pre_exists"
+              ]
+            },
+            "then": {
+              "properties": {
+                "pre_digest": {
+                  "$ref": "#/$defs/sha256"
+                },
+                "pre_mode": {
+                  "type": "string"
+                },
+                "backup_file": {
+                  "type": "string"
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "pre_digest": {
+                  "type": "null"
+                },
+                "pre_mode": {
+                  "type": "null"
+                },
+                "backup_file": {
+                  "type": "null"
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    }
+  }
+}

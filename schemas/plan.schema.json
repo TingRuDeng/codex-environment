@@ -295,6 +295,216 @@
               }
             }
           },
+          "merge_evidence": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "driver",
+              "mode",
+              "marker_id",
+              "marker_state",
+              "ownership_scope",
+              "observed_region_digest",
+              "desired_region_digest",
+              "rendered_target_digest",
+              "proof",
+              "adoption"
+            ],
+            "properties": {
+              "driver": {
+                "const": "managed-section-v1"
+              },
+              "mode": {
+                "const": "proof-gated-write"
+              },
+              "marker_id": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9:-]*$"
+              },
+              "marker_state": {
+                "const": "valid"
+              },
+              "ownership_scope": {
+                "const": "marker-bounded-region"
+              },
+              "observed_region_digest": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              "desired_region_digest": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              "rendered_target_digest": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              "proof": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "reference",
+                  "state",
+                  "digest",
+                  "managed_region_digest",
+                  "source_digest"
+                ],
+                "properties": {
+                  "reference": {
+                    "type": "string",
+                    "pattern": "^xdg:codex-environment/ownership/[a-z0-9][a-z0-9-]*\\.json$"
+                  },
+                  "state": {
+                    "enum": [
+                      "absent",
+                      "valid",
+                      "drifted",
+                      "invalid",
+                      "unsafe"
+                    ]
+                  },
+                  "digest": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "pattern": "^sha256:[0-9a-f]{64}$"
+                  },
+                  "managed_region_digest": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "pattern": "^sha256:[0-9a-f]{64}$"
+                  },
+                  "source_digest": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "pattern": "^sha256:[0-9a-f]{64}$"
+                  }
+                },
+                "allOf": [
+                  {
+                    "if": {
+                      "properties": {
+                        "state": {
+                          "enum": [
+                            "valid",
+                            "drifted"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "state"
+                      ]
+                    },
+                    "then": {
+                      "properties": {
+                        "digest": {
+                          "type": "string"
+                        },
+                        "managed_region_digest": {
+                          "type": "string"
+                        },
+                        "source_digest": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "if": {
+                      "properties": {
+                        "state": {
+                          "enum": [
+                            "absent",
+                            "unsafe"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "state"
+                      ]
+                    },
+                    "then": {
+                      "properties": {
+                        "digest": {
+                          "type": "null"
+                        },
+                        "managed_region_digest": {
+                          "type": "null"
+                        },
+                        "source_digest": {
+                          "type": "null"
+                        }
+                      }
+                    }
+                  }
+                ]
+              },
+              "adoption": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "eligible",
+                  "requested",
+                  "basis"
+                ],
+                "properties": {
+                  "eligible": {
+                    "type": "boolean"
+                  },
+                  "requested": {
+                    "type": "boolean"
+                  },
+                  "basis": {
+                    "enum": [
+                      "empty-region",
+                      "matching-region",
+                      "content-conflict",
+                      "existing-proof",
+                      "proof-drift",
+                      "proof-invalid",
+                      "proof-unsafe"
+                    ]
+                  }
+                },
+                "oneOf": [
+                  {
+                    "properties": {
+                      "eligible": {
+                        "const": true
+                      },
+                      "basis": {
+                        "enum": [
+                          "empty-region",
+                          "matching-region"
+                        ]
+                      }
+                    }
+                  },
+                  {
+                    "properties": {
+                      "eligible": {
+                        "const": false
+                      },
+                      "basis": {
+                        "enum": [
+                          "content-conflict",
+                          "existing-proof",
+                          "proof-drift",
+                          "proof-invalid",
+                          "proof-unsafe"
+                        ]
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
           "explanation": {
             "type": "object",
             "additionalProperties": false,
@@ -368,6 +578,26 @@
               "properties": {
                 "ownership": {
                   "const": "managed"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "merge_evidence"
+              ]
+            },
+            "then": {
+              "properties": {
+                "ownership": {
+                  "const": "merged"
+                },
+                "action": {
+                  "enum": [
+                    "none",
+                    "merge"
+                  ]
                 }
               }
             }

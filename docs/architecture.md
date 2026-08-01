@@ -98,6 +98,7 @@ runs/<run-id>/state.json
 backups/<run-id>/manifest.json
 backups/<run-id>/files/<resource-id>
 lock/owner.json                 # 只在运行期间存在
+ownership/<resource-id>.json    # marker-bounded ownership proof
 advisor-runtime/requests/<request-id>.json
 advisor-runtime/lock/owner.json # 只在运行时 mutation 期间存在
 ```
@@ -114,8 +115,16 @@ advisor-runtime/lock/owner.json # 只在运行时 mutation 期间存在
 
 ownership 为 `merged`。v1.2 发布版仍因缺少语义合并器而统一报告 `Blocked`。
 v1.3 第一阶段加入 exact-line `managed-section-v1` 只读识别：缺失目标为
-`Missing`，未标记或非法标记为 `Conflict`，唯一有效标记对为 `Blocked`。该阶段
-不写目标、不创建 ownership proof，也不允许 `--adopt global-agents`。
+`Missing`，未标记或非法标记为 `Conflict`。v1.6 把该资源升级为显式 opt-in 的
+`proof-gated-write`：首次只接受空区段或逐字节等于 desired 的区段，并要求
+`--adopt global-agents` 绑定精确 plan digest；后续更新要求 active proof 与当前
+region baseline 一致。proof 从 `revision: 0` 开始，每次批准更新精确递增，并永久
+保留首次 adoption。工具只替换 marker 内字节，marker 和外部前后缀逐字节保留。
+
+目标文件与 XDG proof 在同一锁、run 和 backup manifest v2 中按“目标后 proof”顺序
+写入，失败按“proof 后目标”逆序恢复。这是可审计的补偿事务，不宣称跨目录 rename
+具有文件系统级原子性。旧 backup manifest v1 保持可读；全局 state schema 不因新增
+事务成员而升级。
 
 ### `~/.codex/agents/default.toml`
 
@@ -180,7 +189,7 @@ plan digest、备份 manifest 和未漂移目标全部有效。
 
 版本有三个独立轴：
 
-- tool/contract version：语义化版本，当前 `1.5.0`；
+- tool/contract version：语义化版本，当前 `1.6.0`；
 - JSON document `schema_version`：某一文档结构的版本；
 - local `state_schema_version`：本机状态布局，当前为 1。
 
@@ -218,6 +227,9 @@ GitHub workflow 使用固定 commit SHA 的官方 checkout action，并只在 ta
   疑难排障和发布前独立复核，provider 执行仍留在核心仓库之外。
 - v1.5：加入可选顾问可靠性控制面，以本机哈希账本、single-flight、严格状态机和
   `UNKNOWN` 对账门禁协调外部适配器；不引入网络、浏览器、凭据或远端会话状态。
+- v1.6：为 `global-agents` 开放显式认领的 proof-gated managed-section 写入；新增
+  ownership proof v2、backup manifest v2、有序目标/proof 补偿事务、崩溃恢复入口和
+  release archive 隔离消费者烟测。
 
 ## 项目级工具策略
 

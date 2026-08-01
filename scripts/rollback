@@ -75,6 +75,10 @@ codex_env_assert_safe_state_file "$BACKUP_MANIFEST" ||
   codex_env_die "run state is unavailable"
 codex_env_backup_manifest_valid "$BACKUP_MANIFEST" true ||
   codex_env_die "backup manifest is invalid or corrupted"
+if [ "$(jq -r '.schema_version' "$BACKUP_MANIFEST")" = 2 ]; then
+  codex_env_backup_manifest_group_valid "$BACKUP_MANIFEST" ||
+    codex_env_die "backup manifest transaction groups are invalid"
+fi
 
 PLAN_DIGEST=$(jq -r '.plan_digest' "$BACKUP_MANIFEST")
 [ "$PLAN_DIGEST" = "$APPROVED_DIGEST" ] ||
@@ -85,37 +89,93 @@ jq -e \
     .schema_version == 1 and
     .run_id == $run_id and
     .plan_digest == $plan_digest and
-    (.status == "succeeded" or .status == "rollback_failed") and
+    (.status == "succeeded" or
+      .status == "backed_up" or
+      .status == "applying" or
+      .status == "verifying" or
+      .status == "rolling_back" or
+      .status == "rollback_failed") and
     (.backup_manifest | type == "string") and
     (.updated_at | type == "string") and
     (.error == null or (.error | type == "string"))
   ' "$RUN_STATE" >/dev/null ||
-  codex_env_die "only a successful or retryable failed rollback may be restored"
+  codex_env_die "run is not a successful or recoverable interrupted transaction"
 
 RESOURCE_ROWS="$ROLLBACK_TMP/resources.tsv"
-jq -r '.resources[] | [.id, .path] | @tsv' \
+jq -r '
+  .schema_version as $version |
+  .resources[] |
+  [
+    ($version | tostring),
+    .id,
+    (.role // "managed-target"),
+    (.reference // .path)
+  ] |
+  @tsv
+' \
   "$BACKUP_MANIFEST" >"$RESOURCE_ROWS" ||
   codex_env_die "unable to enumerate rollback resources"
-while IFS='	' read -r resource_id resource_path; do
-  jq -e \
-    --arg id "$resource_id" \
-    --arg path "$resource_path" '
-      any(
-        .portable_policy.targets[];
-        .id == $id and
-        .path == $path and
-        (
-          .ownership == "managed" or
-          (
-            .ownership == "imported" and
-            .management_strategy == "observe-only"
+while IFS='	' read -r \
+  manifest_version resource_id resource_role resource_reference; do
+  case "$resource_role" in
+    managed-target)
+      jq -e \
+        --arg id "$resource_id" \
+        --arg path "$resource_reference" '
+          any(
+            .portable_policy.targets[];
+            .id == $id and
+            .path == $path and
+            (
+              .ownership == "managed" or
+              (
+                .ownership == "imported" and
+                .management_strategy == "observe-only"
+              )
+            )
           )
-        )
-      )
-    ' "$ROOT/manifests/environment.json" >/dev/null ||
-    codex_env_die "rollback resource is no longer an exact managed or demoted imported target"
-  codex_env_assert_safe_target "$resource_path" ||
-    codex_env_die "rollback target is unsafe"
+        ' "$ROOT/manifests/environment.json" >/dev/null ||
+        codex_env_die "rollback target is no longer exact managed state"
+      ;;
+    managed-section-target)
+      jq -e \
+        --arg id "$resource_id" \
+        --arg path "$resource_reference" '
+          any(
+            .portable_policy.targets[];
+            .id == $id and
+            .path == $path and
+            .ownership == "merged" and
+            .merge.driver == "managed-section-v1" and
+            .merge.mode == "proof-gated-write"
+          )
+        ' "$ROOT/manifests/environment.json" >/dev/null ||
+        codex_env_die "rollback target is no longer an exact managed-section target"
+      ;;
+    ownership-proof)
+      proof_resource_id=${resource_id%-proof}
+      [ "$proof_resource_id" != "$resource_id" ] ||
+        codex_env_die "rollback ownership proof id is invalid"
+      jq -e \
+        --arg id "$proof_resource_id" \
+        --arg reference "$resource_reference" '
+          any(
+            .portable_policy.targets[];
+            .id == $id and
+            .ownership == "merged" and
+            .merge.mode == "proof-gated-write" and
+            .merge.proof_reference == $reference
+          )
+        ' "$ROOT/manifests/environment.json" >/dev/null ||
+        codex_env_die "rollback proof is no longer an exact manifest resource"
+      ;;
+    *)
+      codex_env_die "rollback resource role is unsupported"
+      ;;
+  esac
+  codex_env_transaction_assert_safe \
+    "$resource_role" "$resource_reference" ||
+    codex_env_die "rollback transaction member is unsafe"
 done <"$RESOURCE_ROWS"
 
 timestamp() {

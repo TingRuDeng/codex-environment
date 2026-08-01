@@ -9,8 +9,8 @@
 3. 本机状态的 `state_schema_version`。
 
 工具从 v0.2 升到 v1.0、从 v1.0 升到 v1.1、从 v1.1 升到 v1.2、从 v1.2
-升到 v1.3、从 v1.3 升到 v1.4，或从 v1.4 升到 v1.5，都不代表状态布局必须从
-1 升到 2。v1.5 的
+升到 v1.3、从 v1.3 升到 v1.4、从 v1.4 升到 v1.5，或从 v1.5 升到 v1.6，
+都不代表状态布局必须从 1 升到 2。v1.6 的
 `manifests/compatibility.json` 仍声明：
 
 ```text
@@ -49,7 +49,7 @@ minimum=1 current=1 maximum=1
 - 在 rollback 前检查迁移后文件没有漂移；
 - 具备成功、幂等、写入失败回滚、损坏输入和未知版本测试。
 
-当前 registry 为空，因为 schema 1 仍是 v1.5 的稳定受管目标状态格式。可选
+当前 registry 为空，因为 schema 1 仍是 v1.6 的稳定受管目标状态格式。可选
 advisor-runtime 使用独立的请求账本 schema，不改变该 state schema。空 registry
 是“无需迁移”的事实，不是缺失实现。v1.2 引入的用户 source 只存在于 XDG config，
 不会写入 state；materializer 与 ownership 的环境契约变化也不重写历史 run。

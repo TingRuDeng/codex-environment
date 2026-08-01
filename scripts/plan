@@ -5,6 +5,7 @@ CODEX_ENV_SCRIPT_DIR=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd)
 export CODEX_ENV_SCRIPT_DIR
 . "$CODEX_ENV_SCRIPT_DIR/lib/common.sh"
 . "$CODEX_ENV_SCRIPT_DIR/lib/managed-section.sh"
+. "$CODEX_ENV_SCRIPT_DIR/lib/ownership-proof.sh"
 
 ROOT=$(codex_env_repo_root)
 PROFILE="$ROOT/profiles/default.json"
@@ -101,13 +102,13 @@ jq -e '
         .materializer == "chezmoi" and
         .management_strategy == "merge-required" and
         .merge.driver == "managed-section-v1" and
-        .merge.mode == "detect-only" and
+        .merge.mode == "proof-gated-write" and
         (.merge.marker_id | type == "string" and
           test("^[a-z0-9][a-z0-9:-]*$")) and
         .merge.ownership_scope == "marker-bounded-region" and
         (.merge.proof_reference | type == "string" and
           test("^xdg:codex-environment/ownership/[a-z0-9][a-z0-9-]*\\.json$")) and
-        .merge.proof_schema == "schemas/managed-section-ownership.schema.json"
+        .merge.proof_schema == "schemas/managed-section-ownership-v2.schema.json"
       else
         (.merge? == null)
       end
@@ -211,10 +212,18 @@ for adopt_id in $ADOPT_IDS; do
   jq -e --arg id "$adopt_id" '
     any(
       .portable_policy.targets[];
-      .id == $id and .ownership == "managed"
+      .id == $id and
+      (
+        .ownership == "managed" or
+        (
+          .ownership == "merged" and
+          .merge.driver == "managed-section-v1" and
+          .merge.mode == "proof-gated-write"
+        )
+      )
     )
   ' "$ROOT/manifests/environment.json" >/dev/null ||
-    codex_env_die "--adopt may only be used with managed targets"
+    codex_env_die "--adopt may only be used with managed or proof-gated merged targets"
 done
 
 PLAN_MODE=read-only
@@ -274,14 +283,18 @@ jq -r '
     .management_strategy,
     (.merge.driver // ""),
     (.merge.mode // ""),
-    (.merge.marker_id // "")
+    (.merge.marker_id // ""),
+    (.merge.ownership_scope // ""),
+    (.merge.proof_reference // ""),
+    (.merge.proof_schema // "")
   ] |
   @tsv
 ' "$ROOT/manifests/environment.json" >"$TARGETS_TSV"
 
 while IFS='	' read -r \
   target_id target_path source_reference ownership materializer strategy \
-  merge_driver merge_mode merge_marker_id; do
+  merge_driver merge_mode merge_marker_id merge_ownership_scope \
+  merge_proof_reference merge_proof_schema; do
   case "$materializer" in
     chezmoi)
       source_file="$ROOT/chezmoi/$source_reference"
@@ -328,14 +341,18 @@ jq -r '
     .management_strategy,
     (.merge.driver // ""),
     (.merge.mode // ""),
-    (.merge.marker_id // "")
+    (.merge.marker_id // ""),
+    (.merge.ownership_scope // ""),
+    (.merge.proof_reference // ""),
+    (.merge.proof_schema // "")
   ] |
   @tsv
 ' "$ROOT/manifests/environment.json" >"$TARGETS_TSV"
 
 while IFS='	' read -r \
   target_id target_path source_reference ownership materializer strategy \
-  merge_driver merge_mode merge_marker_id; do
+  merge_driver merge_mode merge_marker_id merge_ownership_scope \
+  merge_proof_reference merge_proof_schema; do
     case "$target_path" in
       "~/"*)
         target_absolute="$HOME/${target_path#\~/}"
@@ -354,6 +371,7 @@ while IFS='	' read -r \
     source_size=
     source_mode=
     source_safe=true
+    merge_evidence_json=null
     case "$materializer" in
       chezmoi)
         source_file="$ROOT/chezmoi/$source_reference"
@@ -445,27 +463,267 @@ while IFS='	' read -r \
           elif [ "$observed_exists" = false ]; then
             condition=Missing
             what="The opted-in merge target does not exist."
-            why="The detect-only managed-section driver never creates a user-owned file."
+            why="The managed-section driver never creates a user-owned file or inserts markers."
             risk=medium
-            remediation="Create the file manually if desired; apply remains disabled for merged ownership."
+            remediation="Create the file and exact marker pair manually, then regenerate the plan."
           elif [ "$merge_driver" != managed-section-v1 ] ||
-            [ "$merge_mode" != detect-only ] ||
-            [ -z "$merge_marker_id" ]; then
+            [ "$merge_mode" != proof-gated-write ] ||
+            [ -z "$merge_marker_id" ] ||
+            [ -z "$merge_proof_reference" ] ||
+            [ "$merge_proof_schema" != \
+              schemas/managed-section-ownership-v2.schema.json ]; then
             condition=Blocked
             what="The target requires an unsupported merge contract."
-            why="Only managed-section-v1 detection is implemented in this development phase."
+            why="Only the reviewed managed-section-v1 proof-gated contract is writable."
             risk=high
-            remediation="Use the reviewed detect-only merge contract before regenerating the plan."
+            remediation="Restore the reviewed manifest contract before regenerating the plan."
+          elif ! codex_env_managed_section_is_lf_text \
+            "$target_absolute" false; then
+            condition=Conflict
+            what="The merge target is outside the managed-section text contract."
+            why="Managed-section writes require NUL-free, CR-free, LF-terminated text."
+            risk=high
+            remediation="Convert the file manually to the documented LF text contract before regenerating the plan."
           else
             managed_section_state=$(codex_env_managed_section_state \
               "$target_absolute" "$merge_marker_id")
             case "$managed_section_state" in
               valid)
-                condition=Blocked
-                what="A valid managed section was detected."
-                why="The detector recognizes the exact marker pair, but merged writes and ownership proof are not active."
-                risk=medium
-                remediation="Keep the target user-owned until a later release implements verified merge writes."
+                desired_region_file="$PLAN_TMP/desired-region-$target_id"
+                observed_region_file="$PLAN_TMP/observed-region-$target_id"
+                observed_target_file="$PLAN_TMP/observed-target-$target_id"
+                rendered_target_file="$PLAN_TMP/rendered-target-$target_id"
+                : >"$desired_region_file"
+                : >"$observed_region_file"
+                : >"$observed_target_file"
+                : >"$rendered_target_file"
+                cp "$target_absolute" "$observed_target_file" ||
+                  codex_env_die "unable to snapshot the selected managed-section target"
+                observed_target_snapshot_digest=$(codex_env_sha256_file \
+                  "$observed_target_file") ||
+                  codex_env_die "unable to digest the managed-section target snapshot"
+                [ "sha256:$observed_target_snapshot_digest" = \
+                  "$observed_digest" ] ||
+                  codex_env_die "managed-section target changed while creating plan evidence"
+                if ! codex_env_render_target \
+                  "$ROOT/chezmoi" "$PROFILE_NAME" "$target_absolute" \
+                  "$desired_region_file"; then
+                  codex_env_die "chezmoi is required to render the selected managed section"
+                fi
+                source_digest_after_render=$(codex_env_sha256_file \
+                  "$source_file") ||
+                  codex_env_die "unable to recheck the managed-section source"
+                [ "sha256:$source_digest_after_render" = "$source_digest" ] ||
+                  codex_env_die "managed-section source changed while creating plan evidence"
+                codex_env_managed_section_is_lf_text \
+                  "$desired_region_file" true ||
+                  codex_env_die "rendered managed section is outside the LF text contract"
+                codex_env_managed_section_extract \
+                  "$observed_target_file" "$merge_marker_id" \
+                  "$observed_region_file" ||
+                  codex_env_die "unable to extract the selected managed section"
+                codex_env_managed_section_render \
+                  "$observed_target_file" "$merge_marker_id" \
+                  "$desired_region_file" "$rendered_target_file" ||
+                  codex_env_die "unable to render the selected managed section target"
+
+                observed_target_after=$(codex_env_sha256_file \
+                  "$target_absolute") ||
+                  codex_env_die "unable to recheck the managed-section target"
+                [ "sha256:$observed_target_after" = "$observed_digest" ] ||
+                  codex_env_die "managed-section target changed while creating plan evidence"
+
+                observed_region_digest_value=$(codex_env_sha256_file \
+                  "$observed_region_file") ||
+                  codex_env_die "unable to digest the observed managed section"
+                desired_region_digest_value=$(codex_env_sha256_file \
+                  "$desired_region_file") ||
+                  codex_env_die "unable to digest the desired managed section"
+                rendered_target_digest_value=$(codex_env_sha256_file \
+                  "$rendered_target_file") ||
+                  codex_env_die "unable to digest the rendered managed-section target"
+                desired_digest="sha256:$rendered_target_digest_value"
+
+                adoption_requested=false
+                if is_adopted "$target_id"; then
+                  adoption_requested=true
+                fi
+                proof_state=$(codex_env_ownership_proof_path_state \
+                  "$merge_proof_reference")
+                proof_digest=
+                proof_managed_region_digest=
+                proof_source_digest=
+                proof_file=
+                if [ "$proof_state" = present ]; then
+                  proof_file=$(codex_env_ownership_proof_absolute \
+                    "$merge_proof_reference") ||
+                    codex_env_die "managed-section proof reference is invalid"
+                  proof_digest_value=$(codex_env_sha256_file "$proof_file") ||
+                    codex_env_die "unable to digest managed-section ownership proof"
+                  proof_digest="sha256:$proof_digest_value"
+                  if codex_env_ownership_proof_valid \
+                    "$proof_file" "$target_id" "$target_path" \
+                    "$merge_driver" "$merge_marker_id" \
+                    "$merge_ownership_scope"; then
+                    proof_managed_region_digest=$(jq -r \
+                      '.managed_region_digest' "$proof_file")
+                    proof_source_digest=$(jq -r '.source_digest' "$proof_file")
+                    if [ "$proof_managed_region_digest" = \
+                      "sha256:$observed_region_digest_value" ]; then
+                      proof_state=valid
+                    else
+                      proof_state=drifted
+                    fi
+                  else
+                    proof_state=invalid
+                  fi
+                fi
+
+                observed_region_size=$(codex_env_file_size \
+                  "$observed_region_file") ||
+                  codex_env_die "unable to size the observed managed section"
+                case "$proof_state" in
+                  absent)
+                    if [ "$observed_region_size" -eq 0 ]; then
+                      adoption_eligible=true
+                      adoption_basis=empty-region
+                    elif cmp -s \
+                      "$observed_region_file" "$desired_region_file"; then
+                      adoption_eligible=true
+                      adoption_basis=matching-region
+                    else
+                      adoption_eligible=false
+                      adoption_basis=content-conflict
+                    fi
+                    if [ "$adoption_eligible" = true ] &&
+                      [ "$adoption_requested" = true ]; then
+                      condition=Drifted
+                      write_allowed=$FOR_APPLY
+                      what="The managed section was explicitly selected for first adoption."
+                      why="The approved plan will bind the eligible region and create ownership proof v2."
+                      risk=high
+                      remediation="Review the target and proof transaction, then approve this exact plan digest."
+                    elif [ "$adoption_eligible" = true ]; then
+                      condition=Blocked
+                      what="The managed section is eligible for explicit adoption."
+                      why="No ownership proof exists and marker presence alone never grants ownership."
+                      risk=medium
+                      remediation="Regenerate the apply plan with --adopt for this resource after reviewing the region evidence."
+                    else
+                      condition=Conflict
+                      what="The managed section contains unknown non-empty content."
+                      why="Content that differs from the desired region cannot be adopted or overwritten."
+                      risk=high
+                      remediation="Reconcile the marker-bounded content manually before regenerating the plan."
+                    fi
+                    ;;
+                  valid)
+                    adoption_eligible=false
+                    adoption_basis=existing-proof
+                    if [ "$adoption_requested" = true ]; then
+                      condition=Blocked
+                      what="The managed section already has active ownership proof."
+                      why="First-adoption authorization cannot be replayed after ownership is active."
+                      risk=high
+                      remediation="Regenerate the plan without --adopt."
+                    elif [ "sha256:$observed_region_digest_value" != \
+                      "sha256:$desired_region_digest_value" ] ||
+                      [ "$proof_source_digest" != "$source_digest" ]; then
+                      condition=Drifted
+                      write_allowed=$FOR_APPLY
+                      what="The proof-owned managed section has an approved update available."
+                      why="The current region matches its proof baseline while the desired region or source provenance changed."
+                      risk=medium
+                      remediation="Review the marker-bounded diff and approve this exact plan digest."
+                    else
+                      action=none
+                      condition=Ready
+                      what="The proof-owned managed section already matches the desired state."
+                      why="The region digest and source provenance match the active proof."
+                      risk=none
+                      remediation="No action is required."
+                    fi
+                    ;;
+                  drifted)
+                    adoption_eligible=false
+                    adoption_basis=proof-drift
+                    condition=Conflict
+                    what="The managed section differs from its active ownership proof."
+                    why="Marker-bounded user or concurrent edits cannot be overwritten automatically."
+                    risk=high
+                    remediation="Restore or reconcile the owned region manually, then regenerate the plan."
+                    ;;
+                  invalid)
+                    adoption_eligible=false
+                    adoption_basis=proof-invalid
+                    condition=Conflict
+                    what="The ownership proof is malformed or does not match the manifest identity."
+                    why="Invalid proof cannot authorize a write or be replaced by first adoption."
+                    risk=high
+                    remediation="Restore a valid proof from a trusted backup or resolve ownership manually."
+                    ;;
+                  unsafe)
+                    adoption_eligible=false
+                    adoption_basis=proof-unsafe
+                    condition=Conflict
+                    what="The ownership proof path or permissions are unsafe."
+                    why="Symbolic links, non-regular files, and writable proof paths are rejected."
+                    risk=high
+                    remediation="Secure the XDG state path and regenerate the plan."
+                    ;;
+                  *)
+                    codex_env_die "unsupported ownership proof state: $proof_state"
+                    ;;
+                esac
+
+                merge_evidence_json=$(jq -cn \
+                  --arg driver "$merge_driver" \
+                  --arg mode "$merge_mode" \
+                  --arg marker_id "$merge_marker_id" \
+                  --arg ownership_scope "$merge_ownership_scope" \
+                  --arg observed_region_digest \
+                    "sha256:$observed_region_digest_value" \
+                  --arg desired_region_digest \
+                    "sha256:$desired_region_digest_value" \
+                  --arg rendered_target_digest \
+                    "sha256:$rendered_target_digest_value" \
+                  --arg proof_reference "$merge_proof_reference" \
+                  --arg proof_state "$proof_state" \
+                  --arg proof_digest "$proof_digest" \
+                  --arg proof_managed_region_digest \
+                    "$proof_managed_region_digest" \
+                  --arg proof_source_digest "$proof_source_digest" \
+                  --argjson requested "$adoption_requested" \
+                  --argjson eligible "$adoption_eligible" \
+                  --arg basis "$adoption_basis" \
+                  '{
+                    driver: $driver,
+                    mode: $mode,
+                    marker_id: $marker_id,
+                    marker_state: "valid",
+                    ownership_scope: $ownership_scope,
+                    observed_region_digest: $observed_region_digest,
+                    desired_region_digest: $desired_region_digest,
+                    rendered_target_digest: $rendered_target_digest,
+                    proof: {
+                      reference: $proof_reference,
+                      state: $proof_state,
+                      digest: (if $proof_digest == "" then null else $proof_digest end),
+                      managed_region_digest: (
+                        if $proof_managed_region_digest == "" then null
+                        else $proof_managed_region_digest end
+                      ),
+                      source_digest: (
+                        if $proof_source_digest == "" then null
+                        else $proof_source_digest end
+                      )
+                    },
+                    adoption: {
+                      requested: $requested,
+                      eligible: $eligible,
+                      basis: $basis
+                    }
+                  }') || codex_env_die "unable to create managed-section evidence"
                 ;;
               absent)
                 condition=Conflict
@@ -558,13 +816,14 @@ while IFS='	' read -r \
       --arg source_digest "$source_digest" \
       --arg source_size "$source_size" \
       --arg source_mode "$source_mode" \
+      --argjson merge_evidence "$merge_evidence_json" \
       --argjson observed_exists "$observed_exists" \
       --arg observed_digest "$observed_digest" \
       --arg what "$what" \
       --arg why "$why" \
       --arg risk "$risk" \
       --arg remediation "$remediation" \
-      '{
+      '({
         kind: $kind,
         id: $id,
         path: $path,
@@ -592,7 +851,13 @@ while IFS='	' read -r \
           risk: $risk,
           remediation: $remediation
         }
-      }' >>"$RESOURCES_NDJSON"
+      } + (
+        if $merge_evidence == null then
+          {}
+        else
+          {merge_evidence: $merge_evidence}
+        end
+      ))' >>"$RESOURCES_NDJSON"
 done <"$TARGETS_TSV"
 
 jq -r '.local_only[] | [.id, .path, .ownership, .reason] | @tsv' \

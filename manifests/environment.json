@@ -1,7 +1,7 @@
 {
   "$schema": "../schemas/environment-contract.schema.json",
   "schema_version": 1,
-  "contract_version": "1.5.0",
+  "contract_version": "1.6.0",
   "platform": {
     "os": "darwin",
     "architectures": [
@@ -76,11 +76,11 @@
         "management_strategy": "merge-required",
         "merge": {
           "driver": "managed-section-v1",
-          "mode": "detect-only",
+      "mode": "proof-gated-write",
           "marker_id": "codex-environment:global-agents",
           "ownership_scope": "marker-bounded-region",
           "proof_reference": "xdg:codex-environment/ownership/global-agents.json",
-          "proof_schema": "schemas/managed-section-ownership.schema.json"
+          "proof_schema": "schemas/managed-section-ownership-v2.schema.json"
         }
       },
       {

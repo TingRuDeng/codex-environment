@@ -32,7 +32,7 @@ pass "doctor validates the pre-jq bootstrap path with plutil"
 
 jq -e '
   .schema_version == 1 and
-  .contract_version == "1.5.0" and
+  .contract_version == "1.6.0" and
   .role == "optional-external-evidence" and
   .research_method.reference_implementation == "chatgpt-deep-research" and
   .runtime.core_required == false and
@@ -58,7 +58,7 @@ jq -e '
   fail "optional research contract widened the runtime or authority boundary"
 jq -e '
   .schema_version == 1 and
-  .contract_version == "1.5.0" and
+  .contract_version == "1.6.0" and
   .role == "optional-external-advisor" and
   .binding.project_label_source == "exact-local-project-label" and
   .binding.title_template == "<PROJECT_LABEL>-<ADVISOR_TYPE>" and
@@ -159,11 +159,11 @@ jq -e '
     .management_strategy == "merge-required" and
     .merge == {
       driver: "managed-section-v1",
-      mode: "detect-only",
+      mode: "proof-gated-write",
       marker_id: "codex-environment:global-agents",
       ownership_scope: "marker-bounded-region",
       proof_reference: "xdg:codex-environment/ownership/global-agents.json",
-      proof_schema: "schemas/managed-section-ownership.schema.json"
+      proof_schema: "schemas/managed-section-ownership-v2.schema.json"
     }
   )
 ' "$ROOT/manifests/environment.json" >/dev/null ||
@@ -177,8 +177,53 @@ jq -e '
   (.required | index("applied_output_digest")) and
   .["$defs"].sha256.pattern == "^sha256:[0-9a-f]{64}$"
 ' "$ROOT/schemas/managed-section-ownership.schema.json" >/dev/null ||
-  fail "managed-section ownership proof schema is incomplete"
-pass "managed-section contract is explicit and future ownership proof is schema-bound"
+  fail "managed-section ownership proof v1 schema is incomplete"
+jq -e '
+  .["$id"] == "urn:codex-environment:schema:managed-section-ownership:2" and
+  .additionalProperties == false and
+  (.required | index("$schema")) and
+  .properties["$schema"].const ==
+    "urn:codex-environment:schema:managed-section-ownership:2" and
+  .properties.schema_version.const == 2 and
+  .properties.status.const == "active" and
+  (.required | index("revision")) and
+  .properties.revision.type == "integer" and
+  .properties.revision.minimum == 0 and
+  .properties.created_at.pattern ==
+    "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$" and
+  .properties.updated_at.pattern == .properties.created_at.pattern and
+  .["$defs"].authorization.properties.approved_at.pattern ==
+    .properties.created_at.pattern and
+  .properties.driver.const == "managed-section-v1" and
+  .properties.ownership_scope.const == "marker-bounded-region" and
+  (.required | index("adoption")) and
+  (.required | index("managed_region_digest")) and
+  (.required | index("source_digest")) and
+  .properties.adoption.oneOf == [
+    {"$ref": "#/$defs/empty-adoption"},
+    {"$ref": "#/$defs/matching-adoption"}
+  ] and
+  .["$defs"].authorization.properties.kind.const ==
+    "explicit-adoption-plan" and
+  .["$defs"]["empty-adoption"].properties.observed_region_digest.const ==
+    "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" and
+  .["$defs"]["matching-adoption"].properties.basis.const ==
+    "matching-region" and
+  (.["$defs"]["matching-adoption"].required |
+    index("matching_region_digest")) and
+  .["$defs"].sha256.pattern == "^sha256:[0-9a-f]{64}$" and
+  (.properties | has("outer_file_digest") | not) and
+  (.properties | has("target_digest") | not) and
+  (.properties | has("applied_output_digest") | not)
+' "$ROOT/schemas/managed-section-ownership-v2.schema.json" >/dev/null ||
+  fail "managed-section ownership proof v2 schema is incomplete"
+jq -e '
+  .properties.portable_policy.properties.targets.items.properties.merge
+    .properties.proof_schema.const ==
+    "schemas/managed-section-ownership-v2.schema.json"
+' "$ROOT/schemas/environment-contract.schema.json" >/dev/null ||
+  fail "environment schema does not bind ownership proof v2"
+pass "managed-section write remains proof-gated by ownership proof v2"
 
 inventory_json=$(
   HOME="$TEST_TMP/home" \
@@ -252,7 +297,8 @@ printf '%s\n' "$capability_inventory_json" | jq -e '
   .codex.workspace.codegraph_auto_init == false and
   .codex.workspace.stop_validation_opt_in == true
 ' >/dev/null || fail "inventory did not report optional capability evidence"
-printf '%s\n' "$capability_inventory_json" | grep -E '/Users/|/Volumes/' >/dev/null 2>&1 &&
+printf '%s\n' "$capability_inventory_json" |
+  grep -E '/User[s]/|/Volume[s]/' >/dev/null 2>&1 &&
   fail "inventory leaked an absolute machine path"
 [ ! -e "$TEST_TMP/optional-probe-executed" ] ||
   fail "inventory executed an optional tool while probing availability"
@@ -312,15 +358,32 @@ printf '%s\n' "$plan_json" | jq -e '
   all(.resources[]; .write_allowed == false) and
   .summary.total == 3
 ' >/dev/null || fail "plan does not satisfy the Safe Observer contract"
-printf '%s\n' "$plan_json" | grep -E '/Users/|/Volumes/' >/dev/null 2>&1 &&
+printf '%s\n' "$plan_json" |
+  grep -E '/User[s]/|/Volume[s]/' >/dev/null 2>&1 &&
   fail "plan leaked an absolute machine path"
 pass "plan is digest-bound, explainable, and path-redacted"
 
 jq -e '
-  (.properties.resources.items.allOf | length) == 2 and
+  (.properties.resources.items.allOf | length) == 3 and
   any(.properties.resources.items.allOf[];
     .then.required == ["source"]
   ) and
+  any(.properties.resources.items.allOf[];
+    .if.required == ["merge_evidence"] and
+    .then.properties.ownership.const == "merged" and
+    .then.properties.action.enum == ["none", "merge"]
+  ) and
+  .properties.resources.items.properties.merge_evidence.additionalProperties == false and
+  .properties.resources.items.properties.merge_evidence.properties.driver.const ==
+    "managed-section-v1" and
+  .properties.resources.items.properties.merge_evidence.properties.mode.const ==
+    "proof-gated-write" and
+  .properties.resources.items.properties.merge_evidence.properties.marker_state.const ==
+    "valid" and
+  .properties.resources.items.properties.merge_evidence.properties.adoption.additionalProperties ==
+    false and
+  (.properties.resources.items.properties.merge_evidence.properties.adoption.oneOf |
+    length) == 2 and
   (.properties.resources.items.properties.source.allOf | length) == 2 and
   any(.properties.resources.items.properties.source.allOf[];
     .if.properties.materializer.const == "raw-copy" and
@@ -329,8 +392,8 @@ jq -e '
     .then.properties.mode.enum == ["400", "600", "0400", "0600"]
   )
 ' "$ROOT/schemas/plan.schema.json" >/dev/null ||
-  fail "plan schema does not bind portable raw-copy source evidence"
-pass "plan schema requires materializer-specific source evidence"
+  fail "plan schema does not bind materializer and managed-section evidence"
+pass "plan schema binds materializer-specific and managed-section evidence"
 
 second_plan_json=$(
   HOME="$TEST_TMP/home" \
@@ -909,15 +972,17 @@ jq -e '
 jq -e '
   .schema_version == 1 and
   .state_schema_version == 1 and
-  .created_by_version == "1.5.0"
+  .created_by_version == "1.6.0"
 ' "$SUCCESS_STATE/state-metadata.json" >/dev/null ||
   fail "successful apply did not record state compatibility metadata"
 jq -e '
+  .schema_version == 2 and
   (.manifest_digest | test("^sha256:[0-9a-f]{64}$")) and
   .resources == [{
     id: "default-agent",
-    path: "~/.codex/agents/default.toml",
-    ownership: "managed",
+    role: "managed-target",
+    reference: "~/.codex/agents/default.toml",
+    write_required: true,
     pre_exists: false,
     pre_digest: null,
     pre_mode: null,
@@ -1047,6 +1112,178 @@ pass "merged ownership remains read-only"
 
 MARKER_BEGIN='<!-- codex-environment:global-agents:managed-section-v1 BEGIN -->'
 MARKER_END='<!-- codex-environment:global-agents:managed-section-v1 END -->'
+MARKER_ID=codex-environment:global-agents
+
+WRITER_CASE="$TEST_TMP/v16-managed-section-writer"
+mkdir -p "$WRITER_CASE"
+WRITER_TARGET="$WRITER_CASE/target.md"
+WRITER_DESIRED="$WRITER_CASE/desired.md"
+WRITER_OBSERVED="$WRITER_CASE/observed.md"
+WRITER_RENDERED="$WRITER_CASE/rendered.md"
+WRITER_RENDERED_SECOND="$WRITER_CASE/rendered-second.md"
+WRITER_EXPECTED_OBSERVED="$WRITER_CASE/expected-observed.md"
+WRITER_EXPECTED_RENDERED="$WRITER_CASE/expected-rendered.md"
+printf '用户前缀\n%s\n旧内容一\n旧内容二\n%s\n用户后缀\n' \
+  "$MARKER_BEGIN" "$MARKER_END" >"$WRITER_TARGET"
+printf '期望内容一\n期望内容二\n' >"$WRITER_DESIRED"
+printf '旧内容一\n旧内容二\n' >"$WRITER_EXPECTED_OBSERVED"
+printf '用户前缀\n%s\n期望内容一\n期望内容二\n%s\n用户后缀\n' \
+  "$MARKER_BEGIN" "$MARKER_END" >"$WRITER_EXPECTED_RENDERED"
+: >"$WRITER_OBSERVED"
+: >"$WRITER_RENDERED"
+: >"$WRITER_RENDERED_SECOND"
+writer_target_digest_before=$(digest_file "$WRITER_TARGET")
+sh -c '
+  . "$1"
+  codex_env_managed_section_extract "$2" "$3" "$4"
+' sh "$ROOT/scripts/lib/managed-section.sh" \
+  "$WRITER_TARGET" "$MARKER_ID" "$WRITER_OBSERVED" ||
+  fail "managed-section writer could not extract a valid region"
+cmp -s "$WRITER_OBSERVED" "$WRITER_EXPECTED_OBSERVED" ||
+  fail "managed-section writer changed extracted region bytes"
+sh -c '
+  . "$1"
+  codex_env_managed_section_render "$2" "$3" "$4" "$5"
+' sh "$ROOT/scripts/lib/managed-section.sh" \
+  "$WRITER_TARGET" "$MARKER_ID" "$WRITER_DESIRED" "$WRITER_RENDERED" ||
+  fail "managed-section writer could not render a valid replacement"
+sh -c '
+  . "$1"
+  codex_env_managed_section_render "$2" "$3" "$4" "$5"
+' sh "$ROOT/scripts/lib/managed-section.sh" \
+  "$WRITER_TARGET" "$MARKER_ID" "$WRITER_DESIRED" \
+  "$WRITER_RENDERED_SECOND" ||
+  fail "managed-section writer could not repeat a valid replacement"
+cmp -s "$WRITER_RENDERED" "$WRITER_EXPECTED_RENDERED" ||
+  fail "managed-section writer did not preserve marker-external bytes"
+cmp -s "$WRITER_RENDERED" "$WRITER_RENDERED_SECOND" ||
+  fail "managed-section writer is not deterministic"
+[ "$writer_target_digest_before" = "$(digest_file "$WRITER_TARGET")" ] ||
+  fail "managed-section writer modified its target"
+
+WRITER_EMPTY_DESIRED="$WRITER_CASE/empty-desired.md"
+WRITER_EMPTY_RENDERED="$WRITER_CASE/empty-rendered.md"
+WRITER_EMPTY_EXPECTED="$WRITER_CASE/empty-expected.md"
+: >"$WRITER_EMPTY_DESIRED"
+: >"$WRITER_EMPTY_RENDERED"
+printf '用户前缀\n%s\n%s\n用户后缀\n' \
+  "$MARKER_BEGIN" "$MARKER_END" >"$WRITER_EMPTY_EXPECTED"
+sh -c '
+  . "$1"
+  codex_env_managed_section_render "$2" "$3" "$4" "$5"
+' sh "$ROOT/scripts/lib/managed-section.sh" \
+  "$WRITER_TARGET" "$MARKER_ID" "$WRITER_EMPTY_DESIRED" \
+  "$WRITER_EMPTY_RENDERED" ||
+  fail "managed-section writer rejected an empty desired region"
+cmp -s "$WRITER_EMPTY_RENDERED" "$WRITER_EMPTY_EXPECTED" ||
+  fail "managed-section writer did not render adjacent empty-region markers"
+
+WRITER_SENTINEL="$WRITER_CASE/sentinel.md"
+printf 'sentinel\n' >"$WRITER_SENTINEL"
+if sh -c '
+  . "$1"
+  codex_env_managed_section_render "$2" "$3" "$4" "$5"
+' sh "$ROOT/scripts/lib/managed-section.sh" \
+  "$WRITER_TARGET" 'Invalid Marker' "$WRITER_DESIRED" \
+  "$WRITER_SENTINEL"; then
+  fail "managed-section writer accepted an invalid marker id"
+fi
+grep -q '^sentinel$' "$WRITER_SENTINEL" ||
+  fail "invalid marker validation changed its output"
+
+WRITER_INVALID_TARGET="$WRITER_CASE/invalid-target.md"
+printf '%s\nunterminated\n' "$MARKER_BEGIN" >"$WRITER_INVALID_TARGET"
+if sh -c '
+  . "$1"
+  codex_env_managed_section_render "$2" "$3" "$4" "$5"
+' sh "$ROOT/scripts/lib/managed-section.sh" \
+  "$WRITER_INVALID_TARGET" "$MARKER_ID" "$WRITER_DESIRED" \
+  "$WRITER_SENTINEL"; then
+  fail "managed-section writer accepted an invalid marker structure"
+fi
+grep -q '^sentinel$' "$WRITER_SENTINEL" ||
+  fail "invalid marker structure changed its output"
+
+WRITER_SYMLINK_TARGET="$WRITER_CASE/symlink-target.md"
+ln -s "$WRITER_TARGET" "$WRITER_SYMLINK_TARGET"
+if sh -c '
+  . "$1"
+  codex_env_managed_section_render "$2" "$3" "$4" "$5"
+' sh "$ROOT/scripts/lib/managed-section.sh" \
+  "$WRITER_SYMLINK_TARGET" "$MARKER_ID" "$WRITER_DESIRED" \
+  "$WRITER_SENTINEL"; then
+  fail "managed-section writer accepted a symbolic-link target"
+fi
+
+WRITER_OUTSIDE="$WRITER_CASE/outside.md"
+WRITER_SYMLINK_OUTPUT="$WRITER_CASE/symlink-output.md"
+printf 'outside\n' >"$WRITER_OUTSIDE"
+ln -s "$WRITER_OUTSIDE" "$WRITER_SYMLINK_OUTPUT"
+if sh -c '
+  . "$1"
+  codex_env_managed_section_render "$2" "$3" "$4" "$5"
+' sh "$ROOT/scripts/lib/managed-section.sh" \
+  "$WRITER_TARGET" "$MARKER_ID" "$WRITER_DESIRED" \
+  "$WRITER_SYMLINK_OUTPUT"; then
+  fail "managed-section writer accepted a symbolic-link output"
+fi
+grep -q '^outside$' "$WRITER_OUTSIDE" ||
+  fail "symbolic-link output validation changed external content"
+
+WRITER_HARDLINK_OUTPUT="$WRITER_CASE/hardlink-output.md"
+ln "$WRITER_TARGET" "$WRITER_HARDLINK_OUTPUT"
+if sh -c '
+  . "$1"
+  codex_env_managed_section_extract "$2" "$3" "$4"
+' sh "$ROOT/scripts/lib/managed-section.sh" \
+  "$WRITER_TARGET" "$MARKER_ID" "$WRITER_HARDLINK_OUTPUT"; then
+  fail "managed-section writer accepted a hard-linked target output"
+fi
+[ "$writer_target_digest_before" = "$(digest_file "$WRITER_TARGET")" ] ||
+  fail "hard-link validation changed the managed-section target"
+
+WRITER_NO_FINAL_LF="$WRITER_CASE/no-final-lf.md"
+printf 'no-final-lf' >"$WRITER_NO_FINAL_LF"
+if sh -c '
+  . "$1"
+  codex_env_managed_section_render "$2" "$3" "$4" "$5"
+' sh "$ROOT/scripts/lib/managed-section.sh" \
+  "$WRITER_TARGET" "$MARKER_ID" "$WRITER_NO_FINAL_LF" \
+  "$WRITER_SENTINEL"; then
+  fail "managed-section writer accepted desired text without a final LF"
+fi
+grep -q '^sentinel$' "$WRITER_SENTINEL" ||
+  fail "invalid desired text changed its output"
+
+WRITER_CR_TEXT="$WRITER_CASE/cr-text.md"
+printf 'carriage-return\r\n' >"$WRITER_CR_TEXT"
+if sh -c '
+  . "$1"
+  codex_env_managed_section_render "$2" "$3" "$4" "$5"
+' sh "$ROOT/scripts/lib/managed-section.sh" \
+  "$WRITER_TARGET" "$MARKER_ID" "$WRITER_CR_TEXT" \
+  "$WRITER_SENTINEL"; then
+  fail "managed-section writer accepted CR text"
+fi
+grep -q '^sentinel$' "$WRITER_SENTINEL" ||
+  fail "CR text validation changed its output"
+
+WRITER_NUL_TEXT="$WRITER_CASE/nul-text.md"
+printf 'nul\000byte\n' >"$WRITER_NUL_TEXT"
+if sh -c '
+  . "$1"
+  codex_env_managed_section_render "$2" "$3" "$4" "$5"
+' sh "$ROOT/scripts/lib/managed-section.sh" \
+  "$WRITER_TARGET" "$MARKER_ID" "$WRITER_NUL_TEXT" \
+  "$WRITER_SENTINEL"; then
+  fail "managed-section writer accepted NUL text"
+fi
+grep -q '^sentinel$' "$WRITER_SENTINEL" ||
+  fail "NUL text validation changed its output"
+[ ! -e "$WRITER_CASE/state" ] ||
+  fail "managed-section pure writer created persistent state"
+pass "managed-section pure writer preserves bytes and rejects unsafe inputs"
+
 for marker_state in valid absent missing-begin missing-end duplicate nested reversed; do
   MARKER_CASE="$TEST_TMP/v13-marker-$marker_state"
   mkdir -p \
@@ -1060,7 +1297,7 @@ for marker_state in valid absent missing-begin missing-end duplicate nested reve
     valid)
       printf '%s\nmanaged\n%s\n' "$MARKER_BEGIN" "$MARKER_END" \
         >"$MARKER_TARGET"
-      marker_condition=Blocked
+      marker_condition=Conflict
       ;;
     absent)
       printf '%s\n' 'user-owned content' >"$MARKER_TARGET"
@@ -1125,7 +1362,128 @@ for marker_state in valid absent missing-begin missing-end duplicate nested reve
   [ ! -e "$MARKER_CASE/state/codex-environment" ] ||
     fail "managed-section detection wrote observed state for $marker_state"
 done
-if HOME="$TEST_TMP/v13-marker-valid/home" \
+
+EVIDENCE_DESIRED_REGION="$TEST_TMP/v16-merge-desired-region.md"
+"$ROOT/tests/fixtures/bin/chezmoi" \
+  --source "$ROOT/chezmoi" \
+  --override-data \
+    '{"codexEnvironment":{"profile":"enabled-merged-target","enableCodexPolicy":true}}' \
+  cat "$TEST_TMP/.codex/AGENTS.md" >"$EVIDENCE_DESIRED_REGION"
+evidence_desired_region_digest="sha256:$(digest_file \
+  "$EVIDENCE_DESIRED_REGION")"
+for evidence_case in empty matching conflict; do
+  EVIDENCE_CASE="$TEST_TMP/v16-merge-evidence-$evidence_case"
+  mkdir -p \
+    "$EVIDENCE_CASE/home/.codex" \
+    "$EVIDENCE_CASE/state" \
+    "$EVIDENCE_CASE/config" \
+    "$EVIDENCE_CASE/cache" \
+    "$EVIDENCE_CASE/tmp"
+  EVIDENCE_TARGET="$EVIDENCE_CASE/home/.codex/AGENTS.md"
+  EVIDENCE_REGION="$EVIDENCE_CASE/observed-region.md"
+  case "$evidence_case" in
+    empty)
+      : >"$EVIDENCE_REGION"
+      evidence_condition=Blocked
+      evidence_eligible=true
+      evidence_basis=empty-region
+      ;;
+    matching)
+      cp "$EVIDENCE_DESIRED_REGION" "$EVIDENCE_REGION"
+      evidence_condition=Blocked
+      evidence_eligible=true
+      evidence_basis=matching-region
+      ;;
+    conflict)
+      printf 'user-owned conflicting region\n' >"$EVIDENCE_REGION"
+      evidence_condition=Conflict
+      evidence_eligible=false
+      evidence_basis=content-conflict
+      ;;
+  esac
+  {
+    printf 'user prefix %s\n%s\n' "$evidence_case" "$MARKER_BEGIN"
+    cat "$EVIDENCE_REGION"
+    printf '%s\nuser suffix %s\n' "$MARKER_END" "$evidence_case"
+  } >"$EVIDENCE_TARGET"
+  evidence_target_digest_before=$(digest_file "$EVIDENCE_TARGET")
+  evidence_observed_region_digest="sha256:$(digest_file "$EVIDENCE_REGION")"
+
+  EVIDENCE_RENDERED_TARGET="$EVIDENCE_CASE/rendered-target.md"
+  : >"$EVIDENCE_RENDERED_TARGET"
+  sh -c '
+    . "$1"
+    codex_env_managed_section_render "$2" "$3" "$4" "$5"
+  ' sh "$ROOT/scripts/lib/managed-section.sh" \
+    "$EVIDENCE_TARGET" "$MARKER_ID" "$EVIDENCE_DESIRED_REGION" \
+    "$EVIDENCE_RENDERED_TARGET" ||
+    fail "could not build expected merge evidence for $evidence_case"
+  evidence_rendered_target_digest="sha256:$(digest_file \
+    "$EVIDENCE_RENDERED_TARGET")"
+
+  EVIDENCE_PLAN="$EVIDENCE_CASE/plan.json"
+  EVIDENCE_PLAN_SECOND="$EVIDENCE_CASE/plan-second.json"
+  HOME="$EVIDENCE_CASE/home" \
+    XDG_STATE_HOME="$EVIDENCE_CASE/state" \
+    XDG_CONFIG_HOME="$EVIDENCE_CASE/config" \
+    XDG_CACHE_HOME="$EVIDENCE_CASE/cache" \
+    TMPDIR="$EVIDENCE_CASE/tmp" \
+    CODEX_ENV_CHEZMOI_BIN="$ROOT/tests/fixtures/bin/chezmoi" \
+    "$TRANSACTION_PLAN" --json --for-apply \
+    --profile "$ROOT/tests/fixtures/merged-profile.json" >"$EVIDENCE_PLAN"
+  HOME="$EVIDENCE_CASE/home" \
+    XDG_STATE_HOME="$EVIDENCE_CASE/state" \
+    XDG_CONFIG_HOME="$EVIDENCE_CASE/config" \
+    XDG_CACHE_HOME="$EVIDENCE_CASE/cache" \
+    TMPDIR="$EVIDENCE_CASE/tmp" \
+    CODEX_ENV_CHEZMOI_BIN="$ROOT/tests/fixtures/bin/chezmoi" \
+    "$TRANSACTION_PLAN" --json --for-apply \
+    --profile "$ROOT/tests/fixtures/merged-profile.json" \
+    >"$EVIDENCE_PLAN_SECOND"
+  cmp -s "$EVIDENCE_PLAN" "$EVIDENCE_PLAN_SECOND" ||
+    fail "managed-section evidence is not deterministic for $evidence_case"
+  jq -e \
+    --arg condition "$evidence_condition" \
+    --argjson eligible "$evidence_eligible" \
+    --arg basis "$evidence_basis" \
+    --arg observed_target_digest "sha256:$evidence_target_digest_before" \
+    --arg observed_region_digest "$evidence_observed_region_digest" \
+    --arg desired_region_digest "$evidence_desired_region_digest" \
+    --arg rendered_target_digest "$evidence_rendered_target_digest" '
+      (.resources[] | select(.id == "global-agents")) as $resource |
+      .mutations.allowed == false and
+      all(.resources[]; .write_allowed == false) and
+      $resource.ownership == "merged" and
+      $resource.action == "merge" and
+      $resource.condition == $condition and
+      $resource.write_allowed == false and
+      $resource.observed.digest == $observed_target_digest and
+      $resource.desired_digest == $rendered_target_digest and
+      $resource.merge_evidence.driver == "managed-section-v1" and
+      $resource.merge_evidence.mode == "proof-gated-write" and
+      $resource.merge_evidence.marker_id ==
+        "codex-environment:global-agents" and
+      $resource.merge_evidence.marker_state == "valid" and
+      $resource.merge_evidence.ownership_scope == "marker-bounded-region" and
+      $resource.merge_evidence.observed_region_digest ==
+        $observed_region_digest and
+      $resource.merge_evidence.desired_region_digest ==
+        $desired_region_digest and
+      $resource.merge_evidence.rendered_target_digest ==
+        $rendered_target_digest and
+      $resource.merge_evidence.adoption.eligible == $eligible and
+      $resource.merge_evidence.adoption.basis == $basis
+    ' "$EVIDENCE_PLAN" >/dev/null ||
+    fail "managed-section evidence is invalid for $evidence_case"
+  [ "$evidence_target_digest_before" = "$(digest_file "$EVIDENCE_TARGET")" ] ||
+    fail "managed-section planning changed target content for $evidence_case"
+  [ ! -e "$EVIDENCE_CASE/state/codex-environment" ] ||
+    fail "managed-section planning wrote persistent state for $evidence_case"
+done
+pass "managed-section plans bind empty, matching, and conflicting region evidence"
+
+ADOPT_CONFLICT_PLAN="$TEST_TMP/v13-marker-valid/adopt-conflict-plan.json"
+HOME="$TEST_TMP/v13-marker-valid/home" \
   XDG_STATE_HOME="$TEST_TMP/v13-marker-valid/state" \
   XDG_CONFIG_HOME="$TEST_TMP/v13-marker-valid/config" \
   XDG_CACHE_HOME="$TEST_TMP/v13-marker-valid/cache" \
@@ -1133,10 +1491,520 @@ if HOME="$TEST_TMP/v13-marker-valid/home" \
   CODEX_ENV_CHEZMOI_BIN="$ROOT/tests/fixtures/bin/chezmoi" \
   "$TRANSACTION_PLAN" --json --for-apply \
   --profile "$ROOT/tests/fixtures/merged-profile.json" \
-  --adopt global-agents >/dev/null 2>&1; then
-  fail "merged ownership accepted managed-target adoption"
+  --adopt global-agents >"$ADOPT_CONFLICT_PLAN"
+jq -e '
+  .mutations.allowed == false and
+  any(.resources[];
+    .id == "global-agents" and
+    .condition == "Conflict" and
+    .write_allowed == false and
+    .merge_evidence.adoption.requested == true and
+    .merge_evidence.adoption.eligible == false
+  )
+' "$ADOPT_CONFLICT_PLAN" >/dev/null ||
+  fail "conflicting managed section became writable through adoption"
+pass "managed-section marker conflicts remain deterministic and non-writable"
+
+MERGED_EMPTY_CASE="$TEST_TMP/v16-merged-empty-adoption"
+mkdir -p \
+  "$MERGED_EMPTY_CASE/home/.codex" \
+  "$MERGED_EMPTY_CASE/state" \
+  "$MERGED_EMPTY_CASE/config" \
+  "$MERGED_EMPTY_CASE/cache" \
+  "$MERGED_EMPTY_CASE/tmp"
+MERGED_EMPTY_TARGET="$MERGED_EMPTY_CASE/home/.codex/AGENTS.md"
+MERGED_EMPTY_ORIGINAL="$MERGED_EMPTY_CASE/original.md"
+MERGED_EMPTY_EXPECTED="$MERGED_EMPTY_CASE/expected.md"
+printf 'empty-prefix\n%s\n%s\nempty-suffix\n' \
+  "$MARKER_BEGIN" "$MARKER_END" >"$MERGED_EMPTY_TARGET"
+cp "$MERGED_EMPTY_TARGET" "$MERGED_EMPTY_ORIGINAL"
+: >"$MERGED_EMPTY_EXPECTED"
+sh -c '
+  . "$1"
+  codex_env_managed_section_render "$2" "$3" "$4" "$5"
+' sh "$ROOT/scripts/lib/managed-section.sh" \
+  "$MERGED_EMPTY_TARGET" "$MARKER_ID" "$EVIDENCE_DESIRED_REGION" \
+  "$MERGED_EMPTY_EXPECTED" ||
+  fail "could not build expected first-adoption target"
+MERGED_EMPTY_PLAN="$MERGED_EMPTY_CASE/plan.json"
+HOME="$MERGED_EMPTY_CASE/home" \
+  XDG_STATE_HOME="$MERGED_EMPTY_CASE/state" \
+  XDG_CONFIG_HOME="$MERGED_EMPTY_CASE/config" \
+  XDG_CACHE_HOME="$MERGED_EMPTY_CASE/cache" \
+  TMPDIR="$MERGED_EMPTY_CASE/tmp" \
+  CODEX_ENV_CHEZMOI_BIN="$ROOT/tests/fixtures/bin/chezmoi" \
+  "$TRANSACTION_PLAN" --json --for-apply \
+  --profile "$ROOT/tests/fixtures/merged-profile.json" \
+  --adopt global-agents >"$MERGED_EMPTY_PLAN"
+MERGED_EMPTY_DIGEST=$(jq -r '.plan_digest' "$MERGED_EMPTY_PLAN")
+jq -e '
+  .mutations.allowed == true and
+  any(.resources[];
+    .id == "global-agents" and
+    .action == "merge" and
+    .condition == "Drifted" and
+    .write_allowed == true and
+    .merge_evidence.proof.state == "absent" and
+    .merge_evidence.adoption.requested == true and
+    .merge_evidence.adoption.eligible == true and
+    .merge_evidence.adoption.basis == "empty-region"
+  )
+' "$MERGED_EMPTY_PLAN" >/dev/null ||
+  fail "empty managed section did not produce an explicit adoption plan"
+printf 'stale-prefix\n%s\n%s\nempty-suffix\n' \
+  "$MARKER_BEGIN" "$MARKER_END" >"$MERGED_EMPTY_TARGET"
+MERGED_EMPTY_STALE_TARGET_DIGEST=$(digest_file "$MERGED_EMPTY_TARGET")
+if HOME="$MERGED_EMPTY_CASE/home" \
+  XDG_STATE_HOME="$MERGED_EMPTY_CASE/state" \
+  XDG_CONFIG_HOME="$MERGED_EMPTY_CASE/config" \
+  XDG_CACHE_HOME="$MERGED_EMPTY_CASE/cache" \
+  TMPDIR="$MERGED_EMPTY_CASE/tmp" \
+  CODEX_ENV_CHEZMOI_BIN="$ROOT/tests/fixtures/bin/chezmoi" \
+  CODEX_ENV_DOCTOR_BIN=/usr/bin/true \
+  "$TRANSACTION_APPLY" --plan "$MERGED_EMPTY_PLAN" \
+  --profile "$ROOT/tests/fixtures/merged-profile.json" \
+  --approve "$MERGED_EMPTY_DIGEST" >/dev/null 2>&1; then
+  fail "managed-section apply accepted a target changed after approval"
 fi
-pass "managed-section marker states are deterministic and never writable"
+[ "$MERGED_EMPTY_STALE_TARGET_DIGEST" = \
+  "$(digest_file "$MERGED_EMPTY_TARGET")" ] ||
+  fail "stale managed-section apply overwrote the concurrent user edit"
+[ ! -e "$MERGED_EMPTY_CASE/state/codex-environment/ownership/global-agents.json" ] ||
+  fail "stale managed-section apply created an ownership proof"
+if find "$MERGED_EMPTY_CASE/state/codex-environment/backups" \
+  -name manifest.json -type f -print 2>/dev/null | grep -q .; then
+  fail "stale managed-section apply created a backup manifest"
+fi
+MERGED_EMPTY_FAILED_STATE=$(find \
+  "$MERGED_EMPTY_CASE/state/codex-environment/runs" \
+  -name state.json -type f -print -quit)
+[ -n "$MERGED_EMPTY_FAILED_STATE" ] &&
+  jq -e '.status == "failed"' "$MERGED_EMPTY_FAILED_STATE" >/dev/null ||
+  fail "stale managed-section apply did not retain an auditable failed run"
+cp "$MERGED_EMPTY_ORIGINAL" "$MERGED_EMPTY_TARGET"
+HOME="$MERGED_EMPTY_CASE/home" \
+  XDG_STATE_HOME="$MERGED_EMPTY_CASE/state" \
+  XDG_CONFIG_HOME="$MERGED_EMPTY_CASE/config" \
+  XDG_CACHE_HOME="$MERGED_EMPTY_CASE/cache" \
+  TMPDIR="$MERGED_EMPTY_CASE/tmp" \
+  CODEX_ENV_CHEZMOI_BIN="$ROOT/tests/fixtures/bin/chezmoi" \
+  CODEX_ENV_DOCTOR_BIN=/usr/bin/true \
+  "$TRANSACTION_APPLY" --plan "$MERGED_EMPTY_PLAN" \
+  --profile "$ROOT/tests/fixtures/merged-profile.json" \
+  --approve "$MERGED_EMPTY_DIGEST" >/dev/null
+MERGED_EMPTY_STATE="$MERGED_EMPTY_CASE/state/codex-environment"
+MERGED_EMPTY_PROOF="$MERGED_EMPTY_STATE/ownership/global-agents.json"
+cmp -s "$MERGED_EMPTY_TARGET" "$MERGED_EMPTY_EXPECTED" ||
+  fail "first adoption did not preserve marker-external bytes"
+[ -f "$MERGED_EMPTY_PROOF" ] && [ ! -L "$MERGED_EMPTY_PROOF" ] ||
+  fail "first adoption did not create a direct ownership proof"
+[ "$(file_mode "$MERGED_EMPTY_PROOF")" = 600 ] ||
+  fail "first adoption proof mode is not private"
+jq -e \
+  --arg plan_digest "$MERGED_EMPTY_DIGEST" \
+  --arg desired_region_digest "$evidence_desired_region_digest" '
+    .schema_version == 2 and
+    .status == "active" and
+    .resource_id == "global-agents" and
+    .target == "~/.codex/AGENTS.md" and
+    .revision == 0 and
+    .adoption.basis == "empty-region" and
+    .adoption.authorization.kind == "explicit-adoption-plan" and
+    .adoption.authorization.approved_plan_digest == $plan_digest and
+    .managed_region_digest == $desired_region_digest
+  ' "$MERGED_EMPTY_PROOF" >/dev/null ||
+  fail "first adoption proof does not bind the approved plan and region"
+MERGED_EMPTY_RUN_ID=$(jq -r '.run_id' \
+  "$MERGED_EMPTY_STATE/last-success.json")
+jq -e '
+  .schema_version == 2 and
+  (.resources | length) == 2 and
+  .resources[0].id == "global-agents" and
+  .resources[0].role == "managed-section-target" and
+  .resources[0].write_required == true and
+  .resources[1].id == "global-agents-proof" and
+  .resources[1].role == "ownership-proof" and
+  .resources[1].pre_exists == false and
+  .resources[1].write_required == true
+' "$MERGED_EMPTY_STATE/backups/$MERGED_EMPTY_RUN_ID/manifest.json" \
+  >/dev/null || fail "first adoption backup does not bind target and proof"
+MERGED_EMPTY_APPLIED_TARGET_DIGEST=$(digest_file "$MERGED_EMPTY_TARGET")
+MERGED_EMPTY_APPLIED_PROOF_DIGEST=$(digest_file "$MERGED_EMPTY_PROOF")
+MERGED_EMPTY_MANIFEST_COUNT=$(find "$MERGED_EMPTY_STATE/backups" \
+  -name manifest.json -type f -print | wc -l | tr -d ' ')
+MERGED_EMPTY_FAILED_COUNT=$(find "$MERGED_EMPTY_STATE/runs" \
+  -name state.json -type f -exec jq -r '.status' {} + |
+  grep -c '^failed$')
+if HOME="$MERGED_EMPTY_CASE/home" \
+  XDG_STATE_HOME="$MERGED_EMPTY_CASE/state" \
+  XDG_CONFIG_HOME="$MERGED_EMPTY_CASE/config" \
+  XDG_CACHE_HOME="$MERGED_EMPTY_CASE/cache" \
+  TMPDIR="$MERGED_EMPTY_CASE/tmp" \
+  CODEX_ENV_CHEZMOI_BIN="$ROOT/tests/fixtures/bin/chezmoi" \
+  CODEX_ENV_DOCTOR_BIN=/usr/bin/true \
+  "$TRANSACTION_APPLY" --plan "$MERGED_EMPTY_PLAN" \
+  --profile "$ROOT/tests/fixtures/merged-profile.json" \
+  --approve "$MERGED_EMPTY_DIGEST" >/dev/null 2>&1; then
+  fail "active proof accepted replay of its first-adoption plan"
+fi
+[ "$MERGED_EMPTY_APPLIED_TARGET_DIGEST" = \
+  "$(digest_file "$MERGED_EMPTY_TARGET")" ] &&
+  [ "$MERGED_EMPTY_APPLIED_PROOF_DIGEST" = \
+    "$(digest_file "$MERGED_EMPTY_PROOF")" ] ||
+  fail "replayed adoption plan changed target or proof"
+[ "$MERGED_EMPTY_MANIFEST_COUNT" = "$(find "$MERGED_EMPTY_STATE/backups" \
+  -name manifest.json -type f -print | wc -l | tr -d ' ')" ] ||
+  fail "replayed adoption plan created a backup manifest"
+MERGED_EMPTY_FAILED_AFTER=$(find "$MERGED_EMPTY_STATE/runs" \
+  -name state.json -type f -exec jq -r '.status' {} + |
+  grep -c '^failed$')
+[ "$MERGED_EMPTY_FAILED_AFTER" -eq \
+  $((MERGED_EMPTY_FAILED_COUNT + 1)) ] ||
+  fail "replayed adoption plan did not retain an auditable failed run"
+MERGED_EMPTY_READY_PLAN="$MERGED_EMPTY_CASE/ready-plan.json"
+HOME="$MERGED_EMPTY_CASE/home" \
+  XDG_STATE_HOME="$MERGED_EMPTY_CASE/state" \
+  XDG_CONFIG_HOME="$MERGED_EMPTY_CASE/config" \
+  XDG_CACHE_HOME="$MERGED_EMPTY_CASE/cache" \
+  TMPDIR="$MERGED_EMPTY_CASE/tmp" \
+  CODEX_ENV_CHEZMOI_BIN="$ROOT/tests/fixtures/bin/chezmoi" \
+  "$TRANSACTION_PLAN" --json --for-apply \
+  --profile "$ROOT/tests/fixtures/merged-profile.json" \
+  >"$MERGED_EMPTY_READY_PLAN"
+jq -e '
+  .mutations.allowed == false and
+  any(.resources[];
+    .id == "global-agents" and
+    .action == "none" and
+    .condition == "Ready" and
+    .merge_evidence.proof.state == "valid" and
+    .merge_evidence.adoption.basis == "existing-proof"
+  )
+' "$MERGED_EMPTY_READY_PLAN" >/dev/null ||
+  fail "active proof did not produce a no-op managed-section plan"
+jq '
+  .status = "applying" |
+  .error = null
+' "$MERGED_EMPTY_STATE/runs/$MERGED_EMPTY_RUN_ID/state.json" \
+  >"$MERGED_EMPTY_CASE/interrupted-state.json"
+mv "$MERGED_EMPTY_CASE/interrupted-state.json" \
+  "$MERGED_EMPTY_STATE/runs/$MERGED_EMPTY_RUN_ID/state.json"
+chmod 600 "$MERGED_EMPTY_STATE/runs/$MERGED_EMPTY_RUN_ID/state.json"
+rm -f "$MERGED_EMPTY_STATE/last-success.json" "$MERGED_EMPTY_PROOF"
+mkdir "$MERGED_EMPTY_STATE/lock"
+chmod 700 "$MERGED_EMPTY_STATE/lock"
+if HOME="$MERGED_EMPTY_CASE/home" \
+  XDG_STATE_HOME="$MERGED_EMPTY_CASE/state" \
+  XDG_CONFIG_HOME="$MERGED_EMPTY_CASE/config" \
+  XDG_CACHE_HOME="$MERGED_EMPTY_CASE/cache" \
+  TMPDIR="$MERGED_EMPTY_CASE/tmp" \
+  "$ROOT/scripts/rollback" --run "$MERGED_EMPTY_RUN_ID" \
+  --approve "$MERGED_EMPTY_DIGEST" >/dev/null 2>&1; then
+  fail "rollback bypassed an interrupted transaction lock"
+fi
+rmdir "$MERGED_EMPTY_STATE/lock"
+HOME="$MERGED_EMPTY_CASE/home" \
+  XDG_STATE_HOME="$MERGED_EMPTY_CASE/state" \
+  XDG_CONFIG_HOME="$MERGED_EMPTY_CASE/config" \
+  XDG_CACHE_HOME="$MERGED_EMPTY_CASE/cache" \
+  TMPDIR="$MERGED_EMPTY_CASE/tmp" \
+  "$ROOT/scripts/rollback" --run "$MERGED_EMPTY_RUN_ID" \
+  --approve "$MERGED_EMPTY_DIGEST" >/dev/null
+cmp -s "$MERGED_EMPTY_TARGET" "$MERGED_EMPTY_ORIGINAL" ||
+  fail "manual rollback did not restore the pre-adoption target"
+[ ! -e "$MERGED_EMPTY_PROOF" ] && [ ! -L "$MERGED_EMPTY_PROOF" ] ||
+  fail "manual rollback did not remove a newly created proof"
+jq -e '.status == "rolled_back"' \
+  "$MERGED_EMPTY_STATE/runs/$MERGED_EMPTY_RUN_ID/state.json" >/dev/null ||
+  fail "interrupted managed-section transaction was not marked rolled back"
+pass "managed-section adoption rejects stale/replayed plans and recovers interruption"
+
+MERGED_MATCH_CASE="$TEST_TMP/v16-merged-matching-update"
+mkdir -p \
+  "$MERGED_MATCH_CASE/home/.codex" \
+  "$MERGED_MATCH_CASE/state" \
+  "$MERGED_MATCH_CASE/config" \
+  "$MERGED_MATCH_CASE/cache" \
+  "$MERGED_MATCH_CASE/tmp"
+MERGED_MATCH_TARGET="$MERGED_MATCH_CASE/home/.codex/AGENTS.md"
+{
+  printf 'matching-prefix\n%s\n' "$MARKER_BEGIN"
+  cat "$EVIDENCE_DESIRED_REGION"
+  printf '%s\nmatching-suffix\n' "$MARKER_END"
+} >"$MERGED_MATCH_TARGET"
+MERGED_MATCH_TARGET_BEFORE=$(digest_file "$MERGED_MATCH_TARGET")
+MERGED_MATCH_PLAN="$MERGED_MATCH_CASE/adopt-plan.json"
+HOME="$MERGED_MATCH_CASE/home" \
+  XDG_STATE_HOME="$MERGED_MATCH_CASE/state" \
+  XDG_CONFIG_HOME="$MERGED_MATCH_CASE/config" \
+  XDG_CACHE_HOME="$MERGED_MATCH_CASE/cache" \
+  TMPDIR="$MERGED_MATCH_CASE/tmp" \
+  CODEX_ENV_CHEZMOI_BIN="$ROOT/tests/fixtures/bin/chezmoi" \
+  "$TRANSACTION_PLAN" --json --for-apply \
+  --profile "$ROOT/tests/fixtures/merged-profile.json" \
+  --adopt global-agents >"$MERGED_MATCH_PLAN"
+MERGED_MATCH_DIGEST=$(jq -r '.plan_digest' "$MERGED_MATCH_PLAN")
+HOME="$MERGED_MATCH_CASE/home" \
+  XDG_STATE_HOME="$MERGED_MATCH_CASE/state" \
+  XDG_CONFIG_HOME="$MERGED_MATCH_CASE/config" \
+  XDG_CACHE_HOME="$MERGED_MATCH_CASE/cache" \
+  TMPDIR="$MERGED_MATCH_CASE/tmp" \
+  CODEX_ENV_CHEZMOI_BIN="$ROOT/tests/fixtures/bin/chezmoi" \
+  CODEX_ENV_DOCTOR_BIN=/usr/bin/true \
+  "$TRANSACTION_APPLY" --plan "$MERGED_MATCH_PLAN" \
+  --profile "$ROOT/tests/fixtures/merged-profile.json" \
+  --approve "$MERGED_MATCH_DIGEST" >/dev/null
+[ "$MERGED_MATCH_TARGET_BEFORE" = "$(digest_file "$MERGED_MATCH_TARGET")" ] ||
+  fail "matching adoption rewrote an already desired target"
+MERGED_MATCH_STATE="$MERGED_MATCH_CASE/state/codex-environment"
+MERGED_MATCH_PROOF="$MERGED_MATCH_STATE/ownership/global-agents.json"
+MERGED_MATCH_RUN_ID=$(jq -r '.run_id' \
+  "$MERGED_MATCH_STATE/last-success.json")
+jq -e '
+  .resources[0].role == "managed-section-target" and
+  .resources[0].write_required == false and
+  .resources[0].pre_digest == .resources[0].applied_digest and
+  .resources[1].role == "ownership-proof" and
+  .resources[1].pre_exists == false
+' "$MERGED_MATCH_STATE/backups/$MERGED_MATCH_RUN_ID/manifest.json" \
+  >/dev/null || fail "matching adoption did not record a proof-only write"
+MERGED_MATCH_PROOF_BASELINE="$MERGED_MATCH_CASE/proof-baseline.json"
+MERGED_MATCH_TARGET_BASELINE="$MERGED_MATCH_CASE/target-baseline.md"
+cp "$MERGED_MATCH_PROOF" "$MERGED_MATCH_PROOF_BASELINE"
+cp "$MERGED_MATCH_TARGET" "$MERGED_MATCH_TARGET_BASELINE"
+MERGED_MATCH_RUN_COUNT=$(find "$MERGED_MATCH_STATE/runs" \
+  -mindepth 1 -type d -print | wc -l | tr -d ' ')
+
+write_merged_match_plan() {
+  merged_match_plan_output=$1
+  HOME="$MERGED_MATCH_CASE/home" \
+    XDG_STATE_HOME="$MERGED_MATCH_CASE/state" \
+    XDG_CONFIG_HOME="$MERGED_MATCH_CASE/config" \
+    XDG_CACHE_HOME="$MERGED_MATCH_CASE/cache" \
+    TMPDIR="$MERGED_MATCH_CASE/tmp" \
+    CODEX_ENV_CHEZMOI_BIN="$ROOT/tests/fixtures/bin/chezmoi" \
+    "$TRANSACTION_PLAN" --json --for-apply \
+    --profile "$ROOT/tests/fixtures/merged-profile.json" \
+    >"$merged_match_plan_output"
+}
+
+jq '.adoption.matching_region_digest = ("sha256:" + ("b" * 64))' \
+  "$MERGED_MATCH_PROOF_BASELINE" \
+  >"$MERGED_MATCH_CASE/invalid-proof.json"
+mv "$MERGED_MATCH_CASE/invalid-proof.json" "$MERGED_MATCH_PROOF"
+chmod 600 "$MERGED_MATCH_PROOF"
+MERGED_MATCH_INVALID_PLAN="$MERGED_MATCH_CASE/invalid-plan.json"
+write_merged_match_plan "$MERGED_MATCH_INVALID_PLAN"
+jq -e '
+  .mutations.allowed == false and
+  any(.resources[];
+    .id == "global-agents" and
+    .condition == "Conflict" and
+    .write_allowed == false and
+    .merge_evidence.proof.state == "invalid"
+  )
+' "$MERGED_MATCH_INVALID_PLAN" >/dev/null ||
+  fail "cross-field-inconsistent ownership proof was not rejected"
+MERGED_MATCH_INVALID_DIGEST=$(jq -r '.plan_digest' \
+  "$MERGED_MATCH_INVALID_PLAN")
+MERGED_MATCH_INVALID_PROOF_DIGEST=$(digest_file "$MERGED_MATCH_PROOF")
+if HOME="$MERGED_MATCH_CASE/home" \
+  XDG_STATE_HOME="$MERGED_MATCH_CASE/state" \
+  XDG_CONFIG_HOME="$MERGED_MATCH_CASE/config" \
+  XDG_CACHE_HOME="$MERGED_MATCH_CASE/cache" \
+  TMPDIR="$MERGED_MATCH_CASE/tmp" \
+  CODEX_ENV_CHEZMOI_BIN="$ROOT/tests/fixtures/bin/chezmoi" \
+  CODEX_ENV_DOCTOR_BIN=/usr/bin/true \
+  "$TRANSACTION_APPLY" --plan "$MERGED_MATCH_INVALID_PLAN" \
+  --profile "$ROOT/tests/fixtures/merged-profile.json" \
+  --approve "$MERGED_MATCH_INVALID_DIGEST" >/dev/null 2>&1; then
+  fail "apply accepted an invalid ownership proof"
+fi
+[ "$MERGED_MATCH_INVALID_PROOF_DIGEST" = \
+  "$(digest_file "$MERGED_MATCH_PROOF")" ] &&
+  cmp -s "$MERGED_MATCH_TARGET" "$MERGED_MATCH_TARGET_BASELINE" ||
+  fail "invalid proof denial changed target or proof"
+[ "$MERGED_MATCH_RUN_COUNT" = "$(find "$MERGED_MATCH_STATE/runs" \
+  -mindepth 1 -type d -print | wc -l | tr -d ' ')" ] ||
+  fail "invalid proof denial created a new run"
+cp "$MERGED_MATCH_PROOF_BASELINE" "$MERGED_MATCH_PROOF"
+chmod 600 "$MERGED_MATCH_PROOF"
+
+printf 'matching-prefix\n%s\nunapproved-region\n%s\nmatching-suffix\n' \
+  "$MARKER_BEGIN" "$MARKER_END" >"$MERGED_MATCH_TARGET"
+MERGED_MATCH_DRIFT_PLAN="$MERGED_MATCH_CASE/drift-plan.json"
+write_merged_match_plan "$MERGED_MATCH_DRIFT_PLAN"
+jq -e '
+  .mutations.allowed == false and
+  any(.resources[];
+    .id == "global-agents" and
+    .condition == "Conflict" and
+    .write_allowed == false and
+    .merge_evidence.proof.state == "drifted"
+  )
+' "$MERGED_MATCH_DRIFT_PLAN" >/dev/null ||
+  fail "managed region drift was not rejected"
+cp "$MERGED_MATCH_TARGET_BASELINE" "$MERGED_MATCH_TARGET"
+
+chmod 644 "$MERGED_MATCH_PROOF"
+MERGED_MATCH_UNSAFE_PLAN="$MERGED_MATCH_CASE/unsafe-plan.json"
+write_merged_match_plan "$MERGED_MATCH_UNSAFE_PLAN"
+jq -e '
+  .mutations.allowed == false and
+  any(.resources[];
+    .id == "global-agents" and
+    .condition == "Conflict" and
+    .write_allowed == false and
+    .merge_evidence.proof.state == "unsafe"
+  )
+' "$MERGED_MATCH_UNSAFE_PLAN" >/dev/null ||
+  fail "unsafe ownership proof permissions were not rejected"
+chmod 600 "$MERGED_MATCH_PROOF"
+cmp -s "$MERGED_MATCH_PROOF" "$MERGED_MATCH_PROOF_BASELINE" &&
+  cmp -s "$MERGED_MATCH_TARGET" "$MERGED_MATCH_TARGET_BASELINE" ||
+  fail "proof-state negative plans changed managed files"
+pass "invalid, drifted, and unsafe ownership proofs fail closed"
+
+MERGED_MATCH_ADOPTION=$(jq -cS '.adoption' "$MERGED_MATCH_PROOF")
+jq '.source_digest = ("sha256:" + ("a" * 64))' \
+  "$MERGED_MATCH_PROOF" >"$MERGED_MATCH_CASE/stale-proof.json"
+mv "$MERGED_MATCH_CASE/stale-proof.json" "$MERGED_MATCH_PROOF"
+chmod 600 "$MERGED_MATCH_PROOF"
+MERGED_UPDATE_PLAN="$MERGED_MATCH_CASE/update-plan.json"
+HOME="$MERGED_MATCH_CASE/home" \
+  XDG_STATE_HOME="$MERGED_MATCH_CASE/state" \
+  XDG_CONFIG_HOME="$MERGED_MATCH_CASE/config" \
+  XDG_CACHE_HOME="$MERGED_MATCH_CASE/cache" \
+  TMPDIR="$MERGED_MATCH_CASE/tmp" \
+  CODEX_ENV_CHEZMOI_BIN="$ROOT/tests/fixtures/bin/chezmoi" \
+  "$TRANSACTION_PLAN" --json --for-apply \
+  --profile "$ROOT/tests/fixtures/merged-profile.json" \
+  >"$MERGED_UPDATE_PLAN"
+MERGED_UPDATE_DIGEST=$(jq -r '.plan_digest' "$MERGED_UPDATE_PLAN")
+jq -e '
+  .mutations.allowed == true and
+  any(.resources[];
+    .id == "global-agents" and
+    .condition == "Drifted" and
+    .write_allowed == true and
+    .merge_evidence.proof.state == "valid" and
+    .merge_evidence.adoption.requested == false and
+    .merge_evidence.adoption.basis == "existing-proof"
+  )
+' "$MERGED_UPDATE_PLAN" >/dev/null ||
+  fail "active proof with stale source provenance was not updatable"
+HOME="$MERGED_MATCH_CASE/home" \
+  XDG_STATE_HOME="$MERGED_MATCH_CASE/state" \
+  XDG_CONFIG_HOME="$MERGED_MATCH_CASE/config" \
+  XDG_CACHE_HOME="$MERGED_MATCH_CASE/cache" \
+  TMPDIR="$MERGED_MATCH_CASE/tmp" \
+  CODEX_ENV_CHEZMOI_BIN="$ROOT/tests/fixtures/bin/chezmoi" \
+  CODEX_ENV_DOCTOR_BIN=/usr/bin/true \
+  "$TRANSACTION_APPLY" --plan "$MERGED_UPDATE_PLAN" \
+  --profile "$ROOT/tests/fixtures/merged-profile.json" \
+  --approve "$MERGED_UPDATE_DIGEST" >/dev/null
+[ "$MERGED_MATCH_TARGET_BEFORE" = "$(digest_file "$MERGED_MATCH_TARGET")" ] ||
+  fail "proof-only update rewrote the managed-section target"
+[ "$MERGED_MATCH_ADOPTION" = \
+  "$(jq -cS '.adoption' "$MERGED_MATCH_PROOF")" ] ||
+  fail "proof update rewrote immutable first-adoption history"
+[ "$(jq -r '.revision' "$MERGED_MATCH_PROOF")" = 1 ] ||
+  fail "proof update did not increment its revision"
+MERGED_UPDATE_SOURCE=$(jq -r '
+  .resources[] | select(.id == "global-agents") | .source.digest
+' "$MERGED_UPDATE_PLAN")
+[ "$(jq -r '.source_digest' "$MERGED_MATCH_PROOF")" = \
+  "$MERGED_UPDATE_SOURCE" ] ||
+  fail "proof update did not bind current source provenance"
+MERGED_UPDATE_RUN_ID=$(jq -r '.run_id' \
+  "$MERGED_MATCH_STATE/last-success.json")
+jq -e '
+  .resources[0].write_required == false and
+  .resources[1].role == "ownership-proof" and
+  .resources[1].pre_exists == true and
+  .resources[1].write_required == true
+' "$MERGED_MATCH_STATE/backups/$MERGED_UPDATE_RUN_ID/manifest.json" \
+  >/dev/null || fail "proof-only update backup membership is invalid"
+HOME="$MERGED_MATCH_CASE/home" \
+  XDG_STATE_HOME="$MERGED_MATCH_CASE/state" \
+  XDG_CONFIG_HOME="$MERGED_MATCH_CASE/config" \
+  XDG_CACHE_HOME="$MERGED_MATCH_CASE/cache" \
+  TMPDIR="$MERGED_MATCH_CASE/tmp" \
+  "$ROOT/scripts/rollback" --run "$MERGED_UPDATE_RUN_ID" \
+  --approve "$MERGED_UPDATE_DIGEST" >/dev/null
+[ "$MERGED_MATCH_TARGET_BEFORE" = "$(digest_file "$MERGED_MATCH_TARGET")" ] ||
+  fail "proof-only rollback changed the target"
+[ "$(jq -r '.source_digest' "$MERGED_MATCH_PROOF")" = \
+  "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" ] ||
+  fail "proof-only rollback did not restore prior proof provenance"
+pass "matching adoption and proof-only update preserve target bytes and history"
+
+MERGED_PROOF_FAIL_CASE="$TEST_TMP/v16-merged-proof-write-failure"
+mkdir -p \
+  "$MERGED_PROOF_FAIL_CASE/home/.codex" \
+  "$MERGED_PROOF_FAIL_CASE/state/codex-environment/ownership" \
+  "$MERGED_PROOF_FAIL_CASE/config" \
+  "$MERGED_PROOF_FAIL_CASE/cache" \
+  "$MERGED_PROOF_FAIL_CASE/tmp"
+chmod 700 "$MERGED_PROOF_FAIL_CASE/state/codex-environment"
+chmod 500 "$MERGED_PROOF_FAIL_CASE/state/codex-environment/ownership"
+jq -n '
+  {
+    "$schema": "../schemas/state-metadata.schema.json",
+    schema_version: 1,
+    state_schema_version: 1,
+    created_by_version: "1.6.0",
+    updated_at: "2026-08-01T00:00:00Z"
+  }
+' >"$MERGED_PROOF_FAIL_CASE/state/codex-environment/state-metadata.json"
+chmod 600 \
+  "$MERGED_PROOF_FAIL_CASE/state/codex-environment/state-metadata.json"
+MERGED_PROOF_FAIL_TARGET="$MERGED_PROOF_FAIL_CASE/home/.codex/AGENTS.md"
+MERGED_PROOF_FAIL_ORIGINAL="$MERGED_PROOF_FAIL_CASE/original.md"
+printf 'failure-prefix\n%s\n%s\nfailure-suffix\n' \
+  "$MARKER_BEGIN" "$MARKER_END" >"$MERGED_PROOF_FAIL_TARGET"
+cp "$MERGED_PROOF_FAIL_TARGET" "$MERGED_PROOF_FAIL_ORIGINAL"
+MERGED_PROOF_FAIL_PLAN="$MERGED_PROOF_FAIL_CASE/plan.json"
+HOME="$MERGED_PROOF_FAIL_CASE/home" \
+  XDG_STATE_HOME="$MERGED_PROOF_FAIL_CASE/state" \
+  XDG_CONFIG_HOME="$MERGED_PROOF_FAIL_CASE/config" \
+  XDG_CACHE_HOME="$MERGED_PROOF_FAIL_CASE/cache" \
+  TMPDIR="$MERGED_PROOF_FAIL_CASE/tmp" \
+  CODEX_ENV_CHEZMOI_BIN="$ROOT/tests/fixtures/bin/chezmoi" \
+  "$TRANSACTION_PLAN" --json --for-apply \
+  --profile "$ROOT/tests/fixtures/merged-profile.json" \
+  --adopt global-agents >"$MERGED_PROOF_FAIL_PLAN"
+MERGED_PROOF_FAIL_DIGEST=$(jq -r '.plan_digest' \
+  "$MERGED_PROOF_FAIL_PLAN")
+MERGED_PROOF_FAIL_LOG="$MERGED_PROOF_FAIL_CASE/apply.log"
+if HOME="$MERGED_PROOF_FAIL_CASE/home" \
+  XDG_STATE_HOME="$MERGED_PROOF_FAIL_CASE/state" \
+  XDG_CONFIG_HOME="$MERGED_PROOF_FAIL_CASE/config" \
+  XDG_CACHE_HOME="$MERGED_PROOF_FAIL_CASE/cache" \
+  TMPDIR="$MERGED_PROOF_FAIL_CASE/tmp" \
+  CODEX_ENV_CHEZMOI_BIN="$ROOT/tests/fixtures/bin/chezmoi" \
+  CODEX_ENV_DOCTOR_BIN=/usr/bin/true \
+  "$TRANSACTION_APPLY" --plan "$MERGED_PROOF_FAIL_PLAN" \
+  --profile "$ROOT/tests/fixtures/merged-profile.json" \
+  --approve "$MERGED_PROOF_FAIL_DIGEST" >"$MERGED_PROOF_FAIL_LOG" 2>&1; then
+  fail "apply succeeded when ownership proof directory was read-only"
+fi
+cmp -s "$MERGED_PROOF_FAIL_TARGET" "$MERGED_PROOF_FAIL_ORIGINAL" ||
+  fail "proof write failure did not roll back the already written target"
+[ ! -e "$MERGED_PROOF_FAIL_CASE/state/codex-environment/ownership/global-agents.json" ] ||
+  fail "proof write failure left an ownership proof"
+[ -d "$MERGED_PROOF_FAIL_CASE/state/codex-environment/runs" ] || {
+  sed -n '1,120p' "$MERGED_PROOF_FAIL_LOG" >&2
+  fail "proof write failure occurred before a recoverable run was created"
+}
+MERGED_PROOF_FAIL_RUN_STATE=$(find \
+  "$MERGED_PROOF_FAIL_CASE/state/codex-environment/runs" \
+  -name state.json -type f -print -quit)
+[ -n "$MERGED_PROOF_FAIL_RUN_STATE" ] ||
+  fail "proof write failure did not leave a recoverable run record"
+jq -e '.status == "rolled_back"' "$MERGED_PROOF_FAIL_RUN_STATE" \
+  >/dev/null || fail "proof write failure did not record automatic rollback"
+pass "proof install failure automatically rolls back the preceding target write"
 
 SYMLINK_CASE="$TEST_TMP/v02-symlink"
 mkdir -p \
@@ -1486,8 +2354,8 @@ V10_UPDATE=$(
 )
 printf '%s\n' "$V10_UPDATE" | jq -e '
   .mode == "read-only" and
-  .current.version == "1.5.0" and
-  .candidate.version == "1.5.0" and
+  .current.version == "1.6.0" and
+  .candidate.version == "1.6.0" and
   .condition == "Ready" and
   .action == "none" and
   .state.compatible == true and
@@ -1505,7 +2373,7 @@ V10_UPDATE_AGAIN=$(
 )
 [ "$V10_UPDATE" = "$V10_UPDATE_AGAIN" ] ||
   fail "unchanged compatibility inputs produced a different report"
-printf '%s\n' "$V10_UPDATE" | grep -E '/Users/|/Volumes/' >/dev/null 2>&1 &&
+printf '%s\n' "$V10_UPDATE" | grep -E '/User[s]/|/Volume[s]/' >/dev/null 2>&1 &&
   fail "update report leaked an absolute machine path"
 V10_AFTER=$(find "$V10_CASE/state" -mindepth 1 -print | wc -l | tr -d ' ')
 [ "$V10_BEFORE" = "$V10_AFTER" ] ||
@@ -1518,11 +2386,16 @@ mkdir -p \
   "$CANDIDATE/migrations" \
   "$CANDIDATE/profiles" \
   "$CANDIDATE/schemas" \
+  "$CANDIDATE/docs/adr" \
   "$CANDIDATE/scripts/lib" \
   "$CANDIDATE/chezmoi/dot_codex" \
   "$CANDIDATE/templates"
 cp "$ROOT/VERSION" "$CANDIDATE/VERSION"
 cp "$ROOT/Brewfile" "$CANDIDATE/Brewfile"
+cp "$ROOT/docs/architecture.md" "$CANDIDATE/docs/architecture.md"
+cp "$ROOT/docs/releases.md" "$CANDIDATE/docs/releases.md"
+cp "$ROOT/docs/adr/0010-managed-section-ownership-proof-v2.md" \
+  "$CANDIDATE/docs/adr/0010-managed-section-ownership-proof-v2.md"
 cp "$ROOT/manifests/environment.json" \
   "$CANDIDATE/manifests/environment.json"
 cp "$ROOT/manifests/compatibility.json" \
@@ -1561,7 +2434,8 @@ for candidate_script in \
   migrate-state \
   doctor \
   skill-audit \
-  release-check; do
+  release-check \
+  release-smoke; do
   cp "$ROOT/scripts/$candidate_script" \
     "$CANDIDATE/scripts/$candidate_script"
 done
@@ -1571,6 +2445,8 @@ cp "$ROOT/scripts/lib/managed-section.sh" \
   "$CANDIDATE/scripts/lib/managed-section.sh"
 cp "$ROOT/scripts/lib/transaction.sh" \
   "$CANDIDATE/scripts/lib/transaction.sh"
+cp "$ROOT/scripts/lib/ownership-proof.sh" \
+  "$CANDIDATE/scripts/lib/ownership-proof.sh"
 for candidate_schema in \
   environment-contract.schema.json \
   skill-manifest.schema.json \
@@ -1578,6 +2454,7 @@ for candidate_schema in \
   plan.schema.json \
   inventory.schema.json \
   backup-manifest.schema.json \
+  backup-manifest-v2.schema.json \
   run-state.schema.json \
   last-success.schema.json \
   compatibility.schema.json \
@@ -1589,7 +2466,8 @@ for candidate_schema in \
   update-report.schema.json \
   migration-report.schema.json \
   state-metadata.schema.json \
-  managed-section-ownership.schema.json; do
+  managed-section-ownership.schema.json \
+  managed-section-ownership-v2.schema.json; do
   cp "$ROOT/schemas/$candidate_schema" \
     "$CANDIDATE/schemas/$candidate_schema"
 done
@@ -1608,8 +2486,8 @@ if HOME="$V10_CASE/home" \
   fail "update accepted different release inputs under the current version"
 fi
 jq -e '
-  .current.version == "1.5.0" and
-  .candidate.version == "1.5.0" and
+  .current.version == "1.6.0" and
+  .candidate.version == "1.6.0" and
   .condition == "Blocked" and
   .action == "blocked" and
   .explanation.risk == "high"
@@ -1619,30 +2497,30 @@ cp "$ROOT/manifests/skills.json" \
   "$CANDIDATE/manifests/skills.json"
 pass "same-version release input drift fails closed"
 
-printf '1.6.0\n' >"$CANDIDATE/VERSION"
-jq '.contract_version = "1.6.0"' \
+printf '1.7.0\n' >"$CANDIDATE/VERSION"
+jq '.contract_version = "1.7.0"' \
   "$CANDIDATE/manifests/environment.json" \
   >"$CANDIDATE/manifests/environment.next.json"
 mv "$CANDIDATE/manifests/environment.next.json" \
   "$CANDIDATE/manifests/environment.json"
 jq '
-  .tool_version = "1.6.0" |
-  .contract_version = "1.6.0"
+  .tool_version = "1.7.0" |
+  .contract_version = "1.7.0"
 ' "$CANDIDATE/manifests/compatibility.json" \
   >"$CANDIDATE/manifests/compatibility.next.json"
 mv "$CANDIDATE/manifests/compatibility.next.json" \
   "$CANDIDATE/manifests/compatibility.json"
-jq '.contract_version = "1.6.0"' \
+jq '.contract_version = "1.7.0"' \
   "$CANDIDATE/manifests/research.json" \
   >"$CANDIDATE/manifests/research.next.json"
 mv "$CANDIDATE/manifests/research.next.json" \
   "$CANDIDATE/manifests/research.json"
-jq '.contract_version = "1.6.0"' \
+jq '.contract_version = "1.7.0"' \
   "$CANDIDATE/manifests/advisor.json" \
   >"$CANDIDATE/manifests/advisor.next.json"
 mv "$CANDIDATE/manifests/advisor.next.json" \
   "$CANDIDATE/manifests/advisor.json"
-jq '.contract_version = "1.6.0"' \
+jq '.contract_version = "1.7.0"' \
   "$CANDIDATE/manifests/advisor-runtime.json" \
   >"$CANDIDATE/manifests/advisor-runtime.next.json"
 mv "$CANDIDATE/manifests/advisor-runtime.next.json" \
@@ -1656,8 +2534,8 @@ CANDIDATE_UPDATE=$(
     "$ROOT/scripts/update" --check --candidate "$CANDIDATE" --json
 )
 printf '%s\n' "$CANDIDATE_UPDATE" | jq -e '
-  .current.version == "1.5.0" and
-  .candidate.version == "1.6.0" and
+  .current.version == "1.6.0" and
+  .candidate.version == "1.7.0" and
   .condition == "Ready" and
   .action == "upgrade" and
   .state.compatible == true
@@ -1665,6 +2543,72 @@ printf '%s\n' "$CANDIDATE_UPDATE" | jq -e '
 printf '%s\n' "$CANDIDATE_UPDATE" | grep -F "$CANDIDATE" >/dev/null 2>&1 &&
   fail "candidate update report leaked its local source path"
 pass "explicit newer local candidate is reported without self-updating"
+
+cp "$CANDIDATE/docs/architecture.md" \
+  "$CANDIDATE/docs/architecture.clean"
+printf '%s%s\n' 'sk-' 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' \
+  >>"$CANDIDATE/docs/architecture.md"
+if HOME="$V10_CASE/home" \
+  XDG_STATE_HOME="$V10_CASE/state" \
+  XDG_CONFIG_HOME="$V10_CASE/config" \
+  XDG_CACHE_HOME="$V10_CASE/cache" \
+  TMPDIR="$V10_CASE/tmp" \
+  "$ROOT/scripts/update" --check --candidate "$CANDIDATE" --json \
+  >/dev/null 2>&1; then
+  fail "update accepted credential-like content in a candidate release"
+fi
+mv "$CANDIDATE/docs/architecture.clean" \
+  "$CANDIDATE/docs/architecture.md"
+pass "candidate release validation rejects credential-like content"
+
+printf 'unreadable release input\n' \
+  >"$CANDIDATE/docs/unreadable-input.txt"
+chmod 000 "$CANDIDATE/docs/unreadable-input.txt"
+if HOME="$V10_CASE/home" \
+  XDG_STATE_HOME="$V10_CASE/state" \
+  XDG_CONFIG_HOME="$V10_CASE/config" \
+  XDG_CACHE_HOME="$V10_CASE/cache" \
+  TMPDIR="$V10_CASE/tmp" \
+  "$ROOT/scripts/update" --check --candidate "$CANDIDATE" --json \
+  >/dev/null 2>&1; then
+  fail "update treated an unreadable candidate file as clean"
+fi
+chmod 600 "$CANDIDATE/docs/unreadable-input.txt"
+rm -f "$CANDIDATE/docs/unreadable-input.txt"
+pass "candidate release validation fails closed on scan errors"
+
+mv "$CANDIDATE/docs/adr/0010-managed-section-ownership-proof-v2.md" \
+  "$CANDIDATE/docs/adr/0010-managed-section-ownership-proof-v2.missing"
+if HOME="$V10_CASE/home" \
+  XDG_STATE_HOME="$V10_CASE/state" \
+  XDG_CONFIG_HOME="$V10_CASE/config" \
+  XDG_CACHE_HOME="$V10_CASE/cache" \
+  TMPDIR="$V10_CASE/tmp" \
+  "$ROOT/scripts/update" --check --candidate "$CANDIDATE" --json \
+  >/dev/null 2>&1; then
+  fail "update accepted a candidate without the managed-section authority ADR"
+fi
+mv "$CANDIDATE/docs/adr/0010-managed-section-ownership-proof-v2.missing" \
+  "$CANDIDATE/docs/adr/0010-managed-section-ownership-proof-v2.md"
+pass "candidate release validation binds managed-section authority docs"
+
+jq '.["$defs"]["matching-adoption"].properties.basis.const = "unknown"' \
+  "$CANDIDATE/schemas/managed-section-ownership-v2.schema.json" \
+  >"$CANDIDATE/schemas/managed-section-ownership-v2.invalid.json"
+mv "$CANDIDATE/schemas/managed-section-ownership-v2.invalid.json" \
+  "$CANDIDATE/schemas/managed-section-ownership-v2.schema.json"
+if HOME="$V10_CASE/home" \
+  XDG_STATE_HOME="$V10_CASE/state" \
+  XDG_CONFIG_HOME="$V10_CASE/config" \
+  XDG_CACHE_HOME="$V10_CASE/cache" \
+  TMPDIR="$V10_CASE/tmp" \
+  "$ROOT/scripts/update" --check --candidate "$CANDIDATE" --json \
+  >/dev/null 2>&1; then
+  fail "update accepted an invalid managed-section ownership proof v2 schema"
+fi
+cp "$ROOT/schemas/managed-section-ownership-v2.schema.json" \
+  "$CANDIDATE/schemas/managed-section-ownership-v2.schema.json"
+pass "candidate release validation binds the ownership proof v2 contract"
 
 jq '.runtime.transport_included = true' \
   "$CANDIDATE/manifests/advisor-runtime.json" \
@@ -1701,6 +2645,34 @@ fi
 mv "$CANDIDATE/scripts/advisor-runtime.missing" \
   "$CANDIDATE/scripts/advisor-runtime"
 pass "candidate release validation binds the advisor runtime command"
+
+mv "$CANDIDATE/scripts/release-smoke" \
+  "$CANDIDATE/scripts/release-smoke.missing"
+if HOME="$V10_CASE/home" \
+  XDG_STATE_HOME="$V10_CASE/state" \
+  XDG_CONFIG_HOME="$V10_CASE/config" \
+  XDG_CACHE_HOME="$V10_CASE/cache" \
+  TMPDIR="$V10_CASE/tmp" \
+  "$ROOT/scripts/update" --check --candidate "$CANDIDATE" --json \
+  >/dev/null 2>&1; then
+  fail "update accepted a candidate without its release smoke command"
+fi
+mv "$CANDIDATE/scripts/release-smoke.missing" \
+  "$CANDIDATE/scripts/release-smoke"
+pass "candidate release validation binds the release smoke command"
+
+chmod -x "$CANDIDATE/scripts/release-smoke"
+if HOME="$V10_CASE/home" \
+  XDG_STATE_HOME="$V10_CASE/state" \
+  XDG_CONFIG_HOME="$V10_CASE/config" \
+  XDG_CACHE_HOME="$V10_CASE/cache" \
+  TMPDIR="$V10_CASE/tmp" \
+  "$ROOT/scripts/update" --check --candidate "$CANDIDATE" --json \
+  >/dev/null 2>&1; then
+  fail "update accepted a non-executable release smoke command"
+fi
+chmod +x "$CANDIDATE/scripts/release-smoke"
+pass "candidate release validation binds command executable modes"
 
 mv "$CANDIDATE/scripts/apply" "$CANDIDATE/scripts/apply.missing"
 if HOME="$V10_CASE/home" \
@@ -1909,6 +2881,101 @@ UNKNOWN_AFTER=$(
 [ "$UNKNOWN_BEFORE" = "$UNKNOWN_AFTER" ] ||
   fail "compatibility denial modified unknown state metadata"
 pass "unknown state schema blocks migration and update without mutation"
+
+RELEASE_SMOKE_VERSION=$(sed -n '1p' "$ROOT/VERSION")
+RELEASE_SMOKE_ROOT="codex-environment-$RELEASE_SMOKE_VERSION"
+RELEASE_SMOKE_STAGE="$TEST_TMP/release-smoke-stage"
+RELEASE_SMOKE_TREE="$RELEASE_SMOKE_STAGE/$RELEASE_SMOKE_ROOT"
+RELEASE_SMOKE_FILES="$TEST_TMP/release-smoke-files"
+RELEASE_SMOKE_SOURCE_TAR="$TEST_TMP/release-smoke-source.tar"
+RELEASE_SMOKE_ARCHIVE="$TEST_TMP/$RELEASE_SMOKE_ROOT.tar.gz"
+mkdir -p "$RELEASE_SMOKE_TREE"
+git -C "$ROOT" ls-files -z >"$RELEASE_SMOKE_FILES"
+for release_smoke_source in \
+  scripts/release-smoke \
+  scripts/lib/ownership-proof.sh \
+  schemas/backup-manifest-v2.schema.json \
+  schemas/managed-section-ownership-v2.schema.json \
+  docs/adr/0010-managed-section-ownership-proof-v2.md; do
+  if ! git -C "$ROOT" ls-files --error-unmatch \
+    "$release_smoke_source" >/dev/null 2>&1; then
+    printf '%s\0' "$release_smoke_source" >>"$RELEASE_SMOKE_FILES"
+  fi
+done
+(
+  CDPATH= cd -P -- "$ROOT"
+  tar -cf "$RELEASE_SMOKE_SOURCE_TAR" \
+    --null -T "$RELEASE_SMOKE_FILES"
+)
+tar -xf "$RELEASE_SMOKE_SOURCE_TAR" -C "$RELEASE_SMOKE_TREE"
+tar -czf "$RELEASE_SMOKE_ARCHIVE" \
+  -C "$RELEASE_SMOKE_STAGE" "$RELEASE_SMOKE_ROOT"
+RELEASE_SMOKE_OUTPUT=$(
+  "$ROOT/scripts/release-smoke" \
+    --archive "$RELEASE_SMOKE_ARCHIVE" \
+    --version "$RELEASE_SMOKE_VERSION"
+)
+[ "$RELEASE_SMOKE_OUTPUT" = \
+  "RELEASE-SMOKE passed version=$RELEASE_SMOKE_VERSION" ] ||
+  fail "release archive consumer smoke did not report success"
+pass "release archive works from an isolated consumer environment"
+
+MISSING_PAYLOAD_ARCHIVE="$TEST_TMP/release-smoke-missing-payload.tar.gz"
+mv "$RELEASE_SMOKE_TREE/scripts/lib/ownership-proof.sh" \
+  "$RELEASE_SMOKE_TREE/scripts/lib/ownership-proof.sh.missing"
+tar -czf "$MISSING_PAYLOAD_ARCHIVE" \
+  -C "$RELEASE_SMOKE_STAGE" "$RELEASE_SMOKE_ROOT"
+mv "$RELEASE_SMOKE_TREE/scripts/lib/ownership-proof.sh.missing" \
+  "$RELEASE_SMOKE_TREE/scripts/lib/ownership-proof.sh"
+if "$ROOT/scripts/release-smoke" \
+  --archive "$MISSING_PAYLOAD_ARCHIVE" \
+  --version "$RELEASE_SMOKE_VERSION" >/dev/null 2>&1; then
+  fail "release smoke accepted an archive without the ownership-proof driver"
+fi
+pass "release archive consumer smoke binds the proof-gated payload"
+
+SENSITIVE_SMOKE_ARCHIVE="$TEST_TMP/release-smoke-sensitive.tar.gz"
+cp "$RELEASE_SMOKE_TREE/docs/architecture.md" \
+  "$TEST_TMP/release-smoke-architecture.clean"
+printf '%s%s\n' 'sk-' 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' \
+  >>"$RELEASE_SMOKE_TREE/docs/architecture.md"
+tar -czf "$SENSITIVE_SMOKE_ARCHIVE" \
+  -C "$RELEASE_SMOKE_STAGE" "$RELEASE_SMOKE_ROOT"
+mv "$TEST_TMP/release-smoke-architecture.clean" \
+  "$RELEASE_SMOKE_TREE/docs/architecture.md"
+if "$ROOT/scripts/release-smoke" \
+  --archive "$SENSITIVE_SMOKE_ARCHIVE" \
+  --version "$RELEASE_SMOKE_VERSION" >/dev/null 2>&1; then
+  fail "release smoke accepted credential-like content in the archive"
+fi
+pass "release archive consumer smoke rejects credential-like content"
+
+UNSAFE_SMOKE_STAGE="$TEST_TMP/release-smoke-unsafe"
+UNSAFE_SMOKE_ARCHIVE="$TEST_TMP/release-smoke-unsafe.tar.gz"
+mkdir -p "$UNSAFE_SMOKE_STAGE/wrong-package-root"
+printf 'unsafe package root\n' \
+  >"$UNSAFE_SMOKE_STAGE/wrong-package-root/README"
+tar -czf "$UNSAFE_SMOKE_ARCHIVE" \
+  -C "$UNSAFE_SMOKE_STAGE" wrong-package-root
+if "$ROOT/scripts/release-smoke" \
+  --archive "$UNSAFE_SMOKE_ARCHIVE" \
+  --version "$RELEASE_SMOKE_VERSION" >/dev/null 2>&1; then
+  fail "release smoke accepted an archive outside the expected package root"
+fi
+pass "release archive consumer smoke rejects an unsafe package root"
+
+UNSAFE_LINK_STAGE="$TEST_TMP/release-smoke-unsafe-link"
+UNSAFE_LINK_ARCHIVE="$TEST_TMP/release-smoke-unsafe-link.tar.gz"
+mkdir -p "$UNSAFE_LINK_STAGE/$RELEASE_SMOKE_ROOT"
+ln -s /tmp "$UNSAFE_LINK_STAGE/$RELEASE_SMOKE_ROOT/unsafe-link"
+tar -czf "$UNSAFE_LINK_ARCHIVE" \
+  -C "$UNSAFE_LINK_STAGE" "$RELEASE_SMOKE_ROOT"
+if "$ROOT/scripts/release-smoke" \
+  --archive "$UNSAFE_LINK_ARCHIVE" \
+  --version "$RELEASE_SMOKE_VERSION" >/dev/null 2>&1; then
+  fail "release smoke accepted an archive containing a symbolic link"
+fi
+pass "release archive consumer smoke rejects symbolic-link members"
 
 RELEASE_OUTPUT="$TEST_TMP/release-should-not-exist"
 if "$ROOT/scripts/release-check" \

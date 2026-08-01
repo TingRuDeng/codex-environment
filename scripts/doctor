@@ -51,6 +51,7 @@ for required_file in \
   docs/adr/0007-deterministic-managed-section-detection.md \
   docs/adr/0008-provider-neutral-external-advisor-contract.md \
   docs/adr/0009-optional-advisor-reliability-control-plane.md \
+  docs/adr/0010-managed-section-ownership-proof-v2.md \
   manifests/environment.json \
   manifests/compatibility.json \
   manifests/research.json \
@@ -65,6 +66,7 @@ for required_file in \
   schemas/plan.schema.json \
   schemas/inventory.schema.json \
   schemas/backup-manifest.schema.json \
+  schemas/backup-manifest-v2.schema.json \
   schemas/run-state.schema.json \
   schemas/last-success.schema.json \
   schemas/compatibility.schema.json \
@@ -73,6 +75,7 @@ for required_file in \
   schemas/migration-report.schema.json \
   schemas/state-metadata.schema.json \
   schemas/managed-section-ownership.schema.json \
+  schemas/managed-section-ownership-v2.schema.json \
   schemas/research-contract.schema.json \
   schemas/advisor-contract.schema.json \
   schemas/advisor-runtime.schema.json \
@@ -88,9 +91,11 @@ for required_file in \
   scripts/update \
   scripts/migrate-state \
   scripts/release-check \
+  scripts/release-smoke \
   scripts/advisor-runtime \
   scripts/lib/common.sh \
   scripts/lib/managed-section.sh \
+  scripts/lib/ownership-proof.sh \
   scripts/lib/transaction.sh; do
   if [ -f "$ROOT/$required_file" ]; then
     pass "required file: $required_file"
@@ -114,6 +119,7 @@ for json_file in \
   "$ROOT/schemas/plan.schema.json" \
   "$ROOT/schemas/inventory.schema.json" \
   "$ROOT/schemas/backup-manifest.schema.json" \
+  "$ROOT/schemas/backup-manifest-v2.schema.json" \
   "$ROOT/schemas/run-state.schema.json" \
   "$ROOT/schemas/last-success.schema.json" \
   "$ROOT/schemas/compatibility.schema.json" \
@@ -122,6 +128,7 @@ for json_file in \
   "$ROOT/schemas/migration-report.schema.json" \
   "$ROOT/schemas/state-metadata.schema.json" \
   "$ROOT/schemas/managed-section-ownership.schema.json" \
+  "$ROOT/schemas/managed-section-ownership-v2.schema.json" \
   "$ROOT/schemas/research-contract.schema.json" \
   "$ROOT/schemas/advisor-contract.schema.json" \
   "$ROOT/schemas/advisor-runtime.schema.json" \
@@ -149,9 +156,88 @@ if codex_env_use_jq; then
     (.required | index("applied_output_digest")) and
     .["$defs"].sha256.pattern == "^sha256:[0-9a-f]{64}$"
   ' "$ROOT/schemas/managed-section-ownership.schema.json" >/dev/null; then
-    pass "managed-section ownership schema invariants"
+    pass "managed-section ownership v1 schema invariants"
   else
-    fail "managed-section ownership schema invariants"
+    fail "managed-section ownership v1 schema invariants"
+  fi
+
+  if jq -e '
+    .["$id"] == "urn:codex-environment:schema:backup-manifest:2" and
+    .additionalProperties == false and
+    .properties.schema_version.const == 2 and
+    (.properties.resources.items.required | index("role")) and
+    (.properties.resources.items.required | index("reference")) and
+    (.properties.resources.items.required | index("write_required")) and
+    (.properties.resources.items.properties.role.enum |
+      index("managed-section-target")) and
+    (.properties.resources.items.properties.role.enum |
+      index("ownership-proof")) and
+    .["$defs"].sha256.pattern == "^sha256:[0-9a-f]{64}$"
+  ' "$ROOT/schemas/backup-manifest-v2.schema.json" >/dev/null; then
+    pass "backup manifest v2 schema invariants"
+  else
+    fail "backup manifest v2 schema invariants"
+  fi
+
+  if jq -e '
+    .["$id"] == "urn:codex-environment:schema:managed-section-ownership:2" and
+    .type == "object" and
+    .additionalProperties == false and
+    (.required | index("$schema")) and
+    .properties["$schema"].const ==
+      "urn:codex-environment:schema:managed-section-ownership:2" and
+    .properties.schema_version.const == 2 and
+    .properties.status.const == "active" and
+    (.required | index("revision")) and
+    .properties.revision.type == "integer" and
+    .properties.revision.minimum == 0 and
+    .properties.created_at.pattern ==
+      "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$" and
+    .properties.updated_at.pattern == .properties.created_at.pattern and
+    .["$defs"].authorization.properties.approved_at.pattern ==
+      .properties.created_at.pattern and
+    .properties.driver.const == "managed-section-v1" and
+    .properties.ownership_scope.const == "marker-bounded-region" and
+    (.required | index("adoption")) and
+    (.required | index("managed_region_digest")) and
+    (.required | index("source_digest")) and
+    (.required | index("created_by_version")) and
+    (.required | index("updated_by_version")) and
+    (.required | index("created_at")) and
+    (.required | index("updated_at")) and
+    .properties.adoption.oneOf == [
+      {"$ref": "#/$defs/empty-adoption"},
+      {"$ref": "#/$defs/matching-adoption"}
+    ] and
+    .["$defs"].authorization.additionalProperties == false and
+    .["$defs"].authorization.properties.kind.const ==
+      "explicit-adoption-plan" and
+    (.["$defs"].authorization.required | index("approved_plan_digest")) and
+    .["$defs"]["empty-adoption"].properties.basis.const == "empty-region" and
+    .["$defs"]["empty-adoption"].properties.observed_region_digest.const ==
+      "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" and
+    .["$defs"]["matching-adoption"].properties.basis.const ==
+      "matching-region" and
+    (.["$defs"]["matching-adoption"].required |
+      index("matching_region_digest")) and
+    .["$defs"].sha256.pattern == "^sha256:[0-9a-f]{64}$" and
+    (.properties | has("outer_file_digest") | not) and
+    (.properties | has("target_digest") | not) and
+    (.properties | has("applied_output_digest") | not)
+  ' "$ROOT/schemas/managed-section-ownership-v2.schema.json" >/dev/null; then
+    pass "managed-section ownership v2 schema invariants"
+  else
+    fail "managed-section ownership v2 schema invariants"
+  fi
+
+  if jq -e '
+    .properties.portable_policy.properties.targets.items.properties.merge
+      .properties.proof_schema.const ==
+      "schemas/managed-section-ownership-v2.schema.json"
+  ' "$ROOT/schemas/environment-contract.schema.json" >/dev/null; then
+    pass "environment schema binds managed-section ownership proof v2"
+  else
+    fail "environment schema does not bind managed-section ownership proof v2"
   fi
 
   if jq -e '
@@ -657,13 +743,13 @@ if codex_env_use_jq; then
           .materializer == "chezmoi" and
           .management_strategy == "merge-required" and
           .merge.driver == "managed-section-v1" and
-          .merge.mode == "detect-only" and
+          .merge.mode == "proof-gated-write" and
           (.merge.marker_id | type == "string" and
             test("^[a-z0-9][a-z0-9:-]*$")) and
           .merge.ownership_scope == "marker-bounded-region" and
           (.merge.proof_reference | type == "string" and
             test("^xdg:codex-environment/ownership/[a-z0-9][a-z0-9-]*\\.json$")) and
-          .merge.proof_schema == "schemas/managed-section-ownership.schema.json"
+          .merge.proof_schema == "schemas/managed-section-ownership-v2.schema.json"
         else
           (.merge? == null)
         end
@@ -678,11 +764,11 @@ if codex_env_use_jq; then
       .materializer == "chezmoi" and
       .management_strategy == "merge-required" and
       .merge.driver == "managed-section-v1" and
-      .merge.mode == "detect-only" and
+      .merge.mode == "proof-gated-write" and
       .merge.marker_id == "codex-environment:global-agents" and
       .merge.ownership_scope == "marker-bounded-region" and
       .merge.proof_reference == "xdg:codex-environment/ownership/global-agents.json" and
-      .merge.proof_schema == "schemas/managed-section-ownership.schema.json"
+      .merge.proof_schema == "schemas/managed-section-ownership-v2.schema.json"
     ) and
     any(.portable_policy.targets[];
       .id == "default-agent" and
@@ -812,11 +898,11 @@ else
     [ "$(codex_env_json_get "$ROOT/manifests/environment.json" state.tracked_in_git)" = false ] &&
     [ "$(codex_env_json_get "$ROOT/manifests/environment.json" portable_policy.targets.0.id)" = global-agents ] &&
     [ "$(codex_env_json_get "$ROOT/manifests/environment.json" portable_policy.targets.0.merge.driver)" = managed-section-v1 ] &&
-    [ "$(codex_env_json_get "$ROOT/manifests/environment.json" portable_policy.targets.0.merge.mode)" = detect-only ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/environment.json" portable_policy.targets.0.merge.mode)" = proof-gated-write ] &&
     [ "$(codex_env_json_get "$ROOT/manifests/environment.json" portable_policy.targets.0.merge.marker_id)" = codex-environment:global-agents ] &&
     [ "$(codex_env_json_get "$ROOT/manifests/environment.json" portable_policy.targets.0.merge.ownership_scope)" = marker-bounded-region ] &&
     [ "$(codex_env_json_get "$ROOT/manifests/environment.json" portable_policy.targets.0.merge.proof_reference)" = xdg:codex-environment/ownership/global-agents.json ] &&
-    [ "$(codex_env_json_get "$ROOT/manifests/environment.json" portable_policy.targets.0.merge.proof_schema)" = schemas/managed-section-ownership.schema.json ]; then
+    [ "$(codex_env_json_get "$ROOT/manifests/environment.json" portable_policy.targets.0.merge.proof_schema)" = schemas/managed-section-ownership-v2.schema.json ]; then
     pass "environment contract invariants (plutil fallback)"
   else
     fail "environment contract invariants"
@@ -982,6 +1068,7 @@ for executable_file in \
   scripts/update \
   scripts/migrate-state \
   scripts/release-check \
+  scripts/release-smoke \
   scripts/advisor-runtime \
   scripts/doctor; do
   if [ -x "$ROOT/$executable_file" ]; then
@@ -1013,28 +1100,21 @@ else
   pass "no forbidden sensitive or runtime files in repository"
 fi
 
-if grep -R -l -E 'BEGIN ([A-Z0-9]+[[:space:]]+)*PRIVATE KEY' \
-  "$ROOT/manifests" "$ROOT/profiles" "$ROOT/chezmoi" \
-  "$ROOT/templates" >/dev/null 2>&1; then
-  fail "private key material detected in portable paths"
-else
-  pass "no private key material in portable paths"
-fi
+repository_scan_status=0
+codex_env_tree_has_sensitive_content "$ROOT" || repository_scan_status=$?
+case "$repository_scan_status" in
+  0) fail "credential-like content detected in repository text files" ;;
+  1) pass "no credential-like content in repository text files" ;;
+  *) fail "unable to scan repository text files for credential-like content" ;;
+esac
 
-if grep -R -n -E '/Users/|/Volumes/' \
-  "$ROOT/migrations" >/dev/null 2>&1; then
-  fail "absolute machine path detected in migration registry"
-else
-  pass "no absolute machine path in migration registry"
-fi
-
-if grep -R -n -E '/Users/|/Volumes/' \
-  "$ROOT/manifests" "$ROOT/profiles" "$ROOT/chezmoi" \
-  "$ROOT/templates" >/dev/null 2>&1; then
-  fail "absolute machine path detected in portable paths"
-else
-  pass "no absolute machine path in portable paths"
-fi
+repository_scan_status=0
+codex_env_tree_has_personal_absolute_path "$ROOT" || repository_scan_status=$?
+case "$repository_scan_status" in
+  0) fail "personal absolute machine path detected in repository text files" ;;
+  1) pass "no personal absolute machine path in repository text files" ;;
+  *) fail "unable to scan repository text files for personal absolute paths" ;;
+esac
 
 if grep -R -n -E 'gpt-[0-9]|claude-[0-9]' \
   "$ROOT/manifests" "$ROOT/profiles" "$ROOT/chezmoi" \
