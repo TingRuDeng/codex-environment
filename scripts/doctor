@@ -40,6 +40,7 @@ for required_file in \
   docs/migrations.md \
   docs/releases.md \
   docs/research.md \
+  docs/advisors.md \
   docs/adr/0001-environment-contract-and-safe-reconciliation.md \
   docs/adr/0002-controlled-managed-target-transactions.md \
   docs/adr/0003-stable-compatibility-and-release-contract.md \
@@ -47,9 +48,11 @@ for required_file in \
   docs/adr/0005-observe-user-owned-default-agent.md \
   docs/adr/0006-user-owned-raw-copy-source.md \
   docs/adr/0007-deterministic-managed-section-detection.md \
+  docs/adr/0008-provider-neutral-external-advisor-contract.md \
   manifests/environment.json \
   manifests/compatibility.json \
   manifests/research.json \
+  manifests/advisor.json \
   manifests/skills.json \
   migrations/registry.json \
   profiles/default.json \
@@ -68,9 +71,11 @@ for required_file in \
   schemas/state-metadata.schema.json \
   schemas/managed-section-ownership.schema.json \
   schemas/research-contract.schema.json \
+  schemas/advisor-contract.schema.json \
   chezmoi/.chezmoidata.json \
   chezmoi/.chezmoiignore \
   templates/deep-research-request.md \
+  templates/advisory-request.md \
   scripts/codex-environment \
   scripts/plan \
   scripts/apply \
@@ -91,6 +96,7 @@ for json_file in \
   "$ROOT/manifests/environment.json" \
   "$ROOT/manifests/compatibility.json" \
   "$ROOT/manifests/research.json" \
+  "$ROOT/manifests/advisor.json" \
   "$ROOT/manifests/skills.json" \
   "$ROOT/migrations/registry.json" \
   "$ROOT/profiles/default.json" \
@@ -109,6 +115,7 @@ for json_file in \
   "$ROOT/schemas/state-metadata.schema.json" \
   "$ROOT/schemas/managed-section-ownership.schema.json" \
   "$ROOT/schemas/research-contract.schema.json" \
+  "$ROOT/schemas/advisor-contract.schema.json" \
   "$ROOT/chezmoi/.chezmoidata.json"; do
   if codex_env_json_lint "$json_file"; then
     pass "valid JSON: ${json_file#"$ROOT/"}"
@@ -299,6 +306,158 @@ if codex_env_use_jq; then
     pass "optional research contract invariants"
   else
     fail "optional research contract invariants"
+  fi
+
+  if jq -e '
+    .schema_version == 1 and
+    (keys | sort) == [
+      "$schema",
+      "advisor_types",
+      "authority",
+      "binding",
+      "contract_version",
+      "failure",
+      "migration",
+      "privacy",
+      "request",
+      "response",
+      "role",
+      "runtime",
+      "schema_version"
+    ] and
+    (.contract_version | type == "string" and
+      test("^[0-9]+\\.[0-9]+\\.[0-9]+$")) and
+    .role == "optional-external-advisor" and
+    .binding == {
+      project_label_source: "exact-local-project-label",
+      title_template: "<PROJECT_LABEL>-<ADVISOR_TYPE>",
+      title_match: "exact",
+      duplicate_policy: "conflict",
+      approximate_match_allowed: false
+    } and
+    .advisor_types == [
+      {
+        id: "requirements-architecture",
+        title_suffix: "需求与架构顾问",
+        triggers: [
+          "critical-requirement-ambiguity",
+          "cross-module-architecture",
+          "data-model-or-migration",
+          "public-interface",
+          "security-or-privacy"
+        ]
+      },
+      {
+        id: "troubleshooting",
+        title_suffix: "疑难排障顾问",
+        triggers: [
+          "multiple-plausible-root-causes",
+          "intermittent-or-timing-sensitive",
+          "device-or-environment-specific"
+        ]
+      },
+      {
+        id: "release-review",
+        title_suffix: "发布前独立复核",
+        triggers: [
+          "medium-or-high-risk-change",
+          "local-validation-complete",
+          "before-merge-or-release"
+        ]
+      }
+    ] and
+    .migration == {
+      legacy_titles: [
+        "Codex-需求与架构顾问",
+        "Codex-疑难排障顾问",
+        "Codex-发布前独立复核"
+      ],
+      policy: "migration-only-never-send",
+      rename_only: true,
+      preserve_history: true
+    } and
+    .request == {
+      template: "templates/advisory-request.md",
+      required_fields: [
+        "request-id",
+        "advisor",
+        "goal",
+        "user-intent",
+        "known-facts",
+        "assumptions",
+        "open-questions",
+        "evidence",
+        "constraints",
+        "codex-provisional-decision",
+        "requested-output"
+      ],
+      privacy_review_required: true,
+      minimum_context_required: true
+    } and
+    .response == {
+      required_fields: [
+        "request-id",
+        "conclusion",
+        "fact-assumption-boundary",
+        "risks-and-counterexamples",
+        "minimum-next-evidence",
+        "advisory-status"
+      ],
+      statuses: ["READY", "NEED_EVIDENCE", "BLOCKED"]
+    } and
+    .runtime == {
+      core_required: false,
+      execution: "outside-core",
+      implicit_network: false,
+      automatic_browser_control: false,
+      api_integration: false,
+      credentials_managed: false,
+      conversation_state_managed: false,
+      may_authorize_mutation: false
+    } and
+    .privacy == {
+      sanitization_required: true,
+      allowed_inputs: [
+        "sanitized-problem-statement",
+        "public-repository-evidence",
+        "minimal-code-excerpts",
+        "redacted-diagnostics"
+      ],
+      forbidden_inputs: [
+        "credentials",
+        "tokens",
+        "cookies",
+        "private-keys",
+        "raw-private-source",
+        "raw-logs",
+        "session-data",
+        "personal-absolute-paths"
+      ],
+      persist_raw_transcript: false,
+      persist_conversation_identifiers: false,
+      committable_outputs: [
+        "sanitized-summary",
+        "advisory-record",
+        "adr-reference"
+      ]
+    } and
+    .authority == {
+      trust_level: "advisory-only",
+      requires_local_evidence_before_request: true,
+      requires_codex_verification: true,
+      final_decision_owner: "codex-and-maintainer",
+      may_modify_local_state: false,
+      may_authorize_git_or_release: false,
+      release_gate: "project-policy-only"
+    } and
+    .failure == {
+      default_unavailable_policy: "continue-local-work",
+      project_release_gate_may_override: true
+    }
+  ' "$ROOT/manifests/advisor.json" >/dev/null; then
+    pass "optional advisor contract invariants"
+  else
+    fail "optional advisor contract invariants"
   fi
 
   if jq -e '
@@ -535,6 +694,7 @@ else
   fi
 
   if [ "$(codex_env_json_get "$ROOT/manifests/compatibility.json" schema_version)" = 1 ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/compatibility.json" dependencies.chatgpt_pro)" = optional-external-advisor ] &&
     [ "$(codex_env_json_get "$ROOT/manifests/compatibility.json" dependencies.chatgpt_deep_research)" = optional-external-research ] &&
     [ "$(codex_env_json_get "$ROOT/manifests/compatibility.json" update_policy.implicit_network)" = false ] &&
     [ "$(codex_env_json_get "$ROOT/manifests/compatibility.json" update_policy.implicit_git_mutation)" = false ] &&
@@ -560,6 +720,54 @@ else
     warn "jq is missing; research list validation is skipped"
   else
     fail "optional research contract invariants"
+  fi
+
+  if [ "$(codex_env_json_get "$ROOT/manifests/advisor.json" schema_version)" = 1 ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor.json" role)" = optional-external-advisor ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor.json" binding.project_label_source)" = exact-local-project-label ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor.json" binding.title_template)" = '<PROJECT_LABEL>-<ADVISOR_TYPE>' ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor.json" binding.title_match)" = exact ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor.json" binding.duplicate_policy)" = conflict ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor.json" binding.approximate_match_allowed)" = false ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor.json" advisor_types.0.id)" = requirements-architecture ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor.json" advisor_types.0.title_suffix)" = 需求与架构顾问 ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor.json" advisor_types.1.id)" = troubleshooting ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor.json" advisor_types.1.title_suffix)" = 疑难排障顾问 ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor.json" advisor_types.2.id)" = release-review ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor.json" advisor_types.2.title_suffix)" = 发布前独立复核 ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor.json" migration.policy)" = migration-only-never-send ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor.json" migration.rename_only)" = true ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor.json" migration.preserve_history)" = true ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor.json" request.template)" = templates/advisory-request.md ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor.json" request.privacy_review_required)" = true ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor.json" request.minimum_context_required)" = true ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor.json" response.statuses.0)" = READY ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor.json" response.statuses.1)" = NEED_EVIDENCE ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor.json" response.statuses.2)" = BLOCKED ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor.json" runtime.core_required)" = false ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor.json" runtime.execution)" = outside-core ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor.json" runtime.implicit_network)" = false ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor.json" runtime.automatic_browser_control)" = false ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor.json" runtime.api_integration)" = false ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor.json" runtime.credentials_managed)" = false ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor.json" runtime.conversation_state_managed)" = false ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor.json" runtime.may_authorize_mutation)" = false ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor.json" privacy.sanitization_required)" = true ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor.json" privacy.persist_raw_transcript)" = false ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor.json" privacy.persist_conversation_identifiers)" = false ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor.json" authority.trust_level)" = advisory-only ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor.json" authority.requires_local_evidence_before_request)" = true ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor.json" authority.requires_codex_verification)" = true ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor.json" authority.final_decision_owner)" = codex-and-maintainer ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor.json" authority.may_modify_local_state)" = false ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor.json" authority.may_authorize_git_or_release)" = false ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor.json" authority.release_gate)" = project-policy-only ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor.json" failure.default_unavailable_policy)" = continue-local-work ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/advisor.json" failure.project_release_gate_may_override)" = true ]; then
+    pass "optional advisor top-level invariants (plutil fallback)"
+    warn "jq is missing; advisor exact-key and full-list validation is skipped"
+  else
+    fail "optional advisor contract invariants"
   fi
 fi
 
@@ -588,10 +796,14 @@ COMPATIBILITY_VERSION=$(
 RESEARCH_CONTRACT_VERSION=$(
   codex_env_json_get "$ROOT/manifests/research.json" contract_version
 ) || RESEARCH_CONTRACT_VERSION=
+ADVISOR_CONTRACT_VERSION=$(
+  codex_env_json_get "$ROOT/manifests/advisor.json" contract_version
+) || ADVISOR_CONTRACT_VERSION=
 if [ "$VERSION" = "$CONTRACT_VERSION" ] &&
   [ "$VERSION" = "$COMPATIBILITY_VERSION" ] &&
-  [ "$VERSION" = "$RESEARCH_CONTRACT_VERSION" ]; then
-  pass "VERSION matches environment, compatibility, and research contracts"
+  [ "$VERSION" = "$RESEARCH_CONTRACT_VERSION" ] &&
+  [ "$VERSION" = "$ADVISOR_CONTRACT_VERSION" ]; then
+  pass "VERSION matches environment, compatibility, research, and advisor contracts"
 else
   fail "VERSION does not match all public contracts"
 fi

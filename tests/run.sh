@@ -30,7 +30,7 @@ pass "doctor validates the pre-jq bootstrap path with plutil"
 
 jq -e '
   .schema_version == 1 and
-  .contract_version == "1.3.0" and
+  .contract_version == "1.4.0" and
   .role == "optional-external-evidence" and
   .research_method.reference_implementation == "chatgpt-deep-research" and
   .runtime.core_required == false and
@@ -55,6 +55,83 @@ jq -e '
 ' "$ROOT/manifests/research.json" >/dev/null ||
   fail "optional research contract widened the runtime or authority boundary"
 jq -e '
+  .schema_version == 1 and
+  .contract_version == "1.4.0" and
+  .role == "optional-external-advisor" and
+  .binding.project_label_source == "exact-local-project-label" and
+  .binding.title_template == "<PROJECT_LABEL>-<ADVISOR_TYPE>" and
+  .binding.title_match == "exact" and
+  .binding.duplicate_policy == "conflict" and
+  .binding.approximate_match_allowed == false and
+  [.advisor_types[].id] == [
+    "requirements-architecture",
+    "troubleshooting",
+    "release-review"
+  ] and
+  [.advisor_types[].title_suffix] == [
+    "需求与架构顾问",
+    "疑难排障顾问",
+    "发布前独立复核"
+  ] and
+  .migration.policy == "migration-only-never-send" and
+  .migration.rename_only == true and
+  .migration.preserve_history == true and
+  .request.template == "templates/advisory-request.md" and
+  .request.privacy_review_required == true and
+  .request.minimum_context_required == true and
+  .runtime.core_required == false and
+  .runtime.execution == "outside-core" and
+  .runtime.implicit_network == false and
+  .runtime.automatic_browser_control == false and
+  .runtime.api_integration == false and
+  .runtime.credentials_managed == false and
+  .runtime.conversation_state_managed == false and
+  .runtime.may_authorize_mutation == false and
+  .privacy.sanitization_required == true and
+  .privacy.persist_raw_transcript == false and
+  .privacy.persist_conversation_identifiers == false and
+  .authority.trust_level == "advisory-only" and
+  .authority.requires_local_evidence_before_request == true and
+  .authority.requires_codex_verification == true and
+  .authority.may_modify_local_state == false and
+  .authority.may_authorize_git_or_release == false and
+  .failure.default_unavailable_policy == "continue-local-work"
+' "$ROOT/manifests/advisor.json" >/dev/null ||
+  fail "optional advisor contract widened binding, runtime, privacy, or authority"
+jq -e '
+  .["$schema"] == "https://json-schema.org/draft/2020-12/schema" and
+  .type == "object" and
+  .additionalProperties == false and
+  .properties["$schema"].const ==
+    "../schemas/advisor-contract.schema.json" and
+  .properties.schema_version.const == 1 and
+  .properties.role.const == "optional-external-advisor" and
+  .properties.binding.additionalProperties == false and
+  .properties.advisor_types.minItems == 3 and
+  .properties.advisor_types.maxItems == 3 and
+  .properties.advisor_types.items == false and
+  (.properties.advisor_types.prefixItems | length) == 3 and
+  .properties.migration.additionalProperties == false and
+  .properties.request.additionalProperties == false and
+  .properties.response.additionalProperties == false and
+  .properties.runtime.additionalProperties == false and
+  .properties.privacy.additionalProperties == false and
+  .properties.authority.additionalProperties == false and
+  .properties.failure.additionalProperties == false and
+  .properties.runtime.properties.core_required.const == false and
+  .properties.runtime.properties.implicit_network.const == false and
+  .properties.runtime.properties.credentials_managed.const == false and
+  .properties.authority.properties.trust_level.const == "advisory-only" and
+  .properties.authority.properties.may_modify_local_state.const == false and
+  .properties.authority.properties.may_authorize_git_or_release.const == false and
+  all(
+    .["$defs"] | to_entries[];
+    (.value.type == "array") or
+    (.value.additionalProperties == false)
+  )
+' "$ROOT/schemas/advisor-contract.schema.json" >/dev/null ||
+  fail "advisor schema is not strict at its public object boundaries"
+jq -e '
   .dependencies.chatgpt_pro == "optional-external-advisor" and
   .dependencies.chatgpt_deep_research == "optional-external-research"
 ' "$ROOT/manifests/compatibility.json" >/dev/null ||
@@ -62,13 +139,13 @@ jq -e '
 if grep -Eiq 'chatgpt|deep[[:space:]_-]*research' "$ROOT/Brewfile"; then
   fail "Brewfile made an online research service a machine dependency"
 fi
-if grep -Eiq 'chatgpt|deep[[:space:]_-]*research|research\.json' \
+if grep -Eiq 'chatgpt|deep[[:space:]_-]*research|research\.json|advisor|advisory' \
   "$ROOT/scripts/plan" \
   "$ROOT/scripts/apply" \
   "$ROOT/scripts/rollback"; then
-  fail "managed target mutations depend on the optional research layer"
+  fail "managed target mutations depend on an optional external layer"
 fi
-pass "core mutation commands remain independent of ChatGPT and Deep Research"
+pass "core mutation commands remain independent of external advisors and research"
 
 jq -e '
   any(.portable_policy.targets[];
@@ -830,7 +907,7 @@ jq -e '
 jq -e '
   .schema_version == 1 and
   .state_schema_version == 1 and
-  .created_by_version == "1.3.0"
+  .created_by_version == "1.4.0"
 ' "$SUCCESS_STATE/state-metadata.json" >/dev/null ||
   fail "successful apply did not record state compatibility metadata"
 jq -e '
@@ -1407,8 +1484,8 @@ V10_UPDATE=$(
 )
 printf '%s\n' "$V10_UPDATE" | jq -e '
   .mode == "read-only" and
-  .current.version == "1.3.0" and
-  .candidate.version == "1.3.0" and
+  .current.version == "1.4.0" and
+  .candidate.version == "1.4.0" and
   .condition == "Ready" and
   .action == "none" and
   .state.compatible == true and
@@ -1447,10 +1524,14 @@ cp "$ROOT/manifests/compatibility.json" \
   "$CANDIDATE/manifests/compatibility.json"
 cp "$ROOT/manifests/research.json" \
   "$CANDIDATE/manifests/research.json"
+cp "$ROOT/manifests/advisor.json" \
+  "$CANDIDATE/manifests/advisor.json"
 cp "$ROOT/migrations/registry.json" \
   "$CANDIDATE/migrations/registry.json"
 cp "$ROOT/templates/deep-research-request.md" \
   "$CANDIDATE/templates/deep-research-request.md"
+cp "$ROOT/templates/advisory-request.md" \
+  "$CANDIDATE/templates/advisory-request.md"
 cp "$ROOT/scripts/plan" "$CANDIDATE/scripts/plan"
 cp "$ROOT/scripts/lib/managed-section.sh" \
   "$CANDIDATE/scripts/lib/managed-section.sh"
@@ -1459,30 +1540,36 @@ for candidate_schema in \
   plan.schema.json \
   compatibility.schema.json \
   research-contract.schema.json \
+  advisor-contract.schema.json \
   migration-registry.schema.json \
   state-metadata.schema.json \
   managed-section-ownership.schema.json; do
   cp "$ROOT/schemas/$candidate_schema" \
     "$CANDIDATE/schemas/$candidate_schema"
 done
-printf '1.4.0\n' >"$CANDIDATE/VERSION"
-jq '.contract_version = "1.4.0"' \
+printf '1.5.0\n' >"$CANDIDATE/VERSION"
+jq '.contract_version = "1.5.0"' \
   "$CANDIDATE/manifests/environment.json" \
   >"$CANDIDATE/manifests/environment.next.json"
 mv "$CANDIDATE/manifests/environment.next.json" \
   "$CANDIDATE/manifests/environment.json"
 jq '
-  .tool_version = "1.4.0" |
-  .contract_version = "1.4.0"
+  .tool_version = "1.5.0" |
+  .contract_version = "1.5.0"
 ' "$CANDIDATE/manifests/compatibility.json" \
   >"$CANDIDATE/manifests/compatibility.next.json"
 mv "$CANDIDATE/manifests/compatibility.next.json" \
   "$CANDIDATE/manifests/compatibility.json"
-jq '.contract_version = "1.4.0"' \
+jq '.contract_version = "1.5.0"' \
   "$CANDIDATE/manifests/research.json" \
   >"$CANDIDATE/manifests/research.next.json"
 mv "$CANDIDATE/manifests/research.next.json" \
   "$CANDIDATE/manifests/research.json"
+jq '.contract_version = "1.5.0"' \
+  "$CANDIDATE/manifests/advisor.json" \
+  >"$CANDIDATE/manifests/advisor.next.json"
+mv "$CANDIDATE/manifests/advisor.next.json" \
+  "$CANDIDATE/manifests/advisor.json"
 CANDIDATE_UPDATE=$(
   HOME="$V10_CASE/home" \
     XDG_STATE_HOME="$V10_CASE/state" \
@@ -1492,8 +1579,8 @@ CANDIDATE_UPDATE=$(
     "$ROOT/scripts/update" --check --candidate "$CANDIDATE" --json
 )
 printf '%s\n' "$CANDIDATE_UPDATE" | jq -e '
-  .current.version == "1.3.0" and
-  .candidate.version == "1.4.0" and
+  .current.version == "1.4.0" and
+  .candidate.version == "1.5.0" and
   .condition == "Ready" and
   .action == "upgrade" and
   .state.compatible == true
@@ -1516,6 +1603,60 @@ fi
 mv "$CANDIDATE/scripts/lib/managed-section.missing" \
   "$CANDIDATE/scripts/lib/managed-section.sh"
 pass "candidate release validation binds the managed-section driver"
+
+jq '.runtime.core_required = true' \
+  "$CANDIDATE/manifests/advisor.json" \
+  >"$CANDIDATE/manifests/advisor.invalid.json"
+mv "$CANDIDATE/manifests/advisor.invalid.json" \
+  "$CANDIDATE/manifests/advisor.json"
+if HOME="$V10_CASE/home" \
+  XDG_STATE_HOME="$V10_CASE/state" \
+  XDG_CONFIG_HOME="$V10_CASE/config" \
+  XDG_CACHE_HOME="$V10_CASE/cache" \
+  TMPDIR="$V10_CASE/tmp" \
+  "$ROOT/scripts/update" --check --candidate "$CANDIDATE" --json \
+  >/dev/null 2>&1; then
+  fail "update accepted a candidate that requires an external advisor"
+fi
+pass "candidate release validation rejects a required advisor dependency"
+
+jq '
+  .runtime.core_required = false |
+  .runtime.credential_source = "environment"
+' "$CANDIDATE/manifests/advisor.json" \
+  >"$CANDIDATE/manifests/advisor.invalid.json"
+mv "$CANDIDATE/manifests/advisor.invalid.json" \
+  "$CANDIDATE/manifests/advisor.json"
+if HOME="$V10_CASE/home" \
+  XDG_STATE_HOME="$V10_CASE/state" \
+  XDG_CONFIG_HOME="$V10_CASE/config" \
+  XDG_CACHE_HOME="$V10_CASE/cache" \
+  TMPDIR="$V10_CASE/tmp" \
+  "$ROOT/scripts/update" --check --candidate "$CANDIDATE" --json \
+  >/dev/null 2>&1; then
+  fail "update accepted an undeclared advisor credential field"
+fi
+pass "candidate release validation rejects undeclared advisor fields"
+
+jq 'del(.runtime.credential_source)' \
+  "$CANDIDATE/manifests/advisor.json" \
+  >"$CANDIDATE/manifests/advisor.next.json"
+mv "$CANDIDATE/manifests/advisor.next.json" \
+  "$CANDIDATE/manifests/advisor.json"
+mv "$CANDIDATE/templates/advisory-request.md" \
+  "$CANDIDATE/templates/advisory-request.missing"
+if HOME="$V10_CASE/home" \
+  XDG_STATE_HOME="$V10_CASE/state" \
+  XDG_CONFIG_HOME="$V10_CASE/config" \
+  XDG_CACHE_HOME="$V10_CASE/cache" \
+  TMPDIR="$V10_CASE/tmp" \
+  "$ROOT/scripts/update" --check --candidate "$CANDIDATE" --json \
+  >/dev/null 2>&1; then
+  fail "update accepted a candidate without its declared advisor template"
+fi
+mv "$CANDIDATE/templates/advisory-request.missing" \
+  "$CANDIDATE/templates/advisory-request.md"
+pass "candidate release validation binds the declared advisor template"
 
 jq '.runtime.core_required = true' \
   "$CANDIDATE/manifests/research.json" \
