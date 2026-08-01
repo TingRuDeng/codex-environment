@@ -8,6 +8,10 @@ Doctor、plan、apply、rollback、update 和 migration 等本地能力仍照常
 `schemas/advisor-contract.schema.json` 定义；可复制的脱敏请求位于
 `templates/advisory-request.md`。
 
+v1.5 另提供可选的 provider-neutral 可靠性控制面，用来协调 send-once、
+single-flight 和含糊结果恢复。它不取代适配器，也不改变本页的权限与隐私边界；
+详见 [可选顾问可靠性运行时](advisor-runtime.md)。
+
 ## 项目限定标题
 
 当前本地项目必须先解析出唯一精确的 `label`。设它为 `<PROJECT_LABEL>`，顾问
@@ -49,6 +53,11 @@ Doctor、plan、apply、rollback、update 和 migration 等本地能力仍照常
 具体 provider 适配器负责外部 workspace/project 的精确匹配、传输、会话创建、
 旧标题迁移、模型选择和服务可用性检查。ChatGPT Pro 路由 Skill 可以作为参考
 适配器，但不是本仓库的核心依赖，也不由 bootstrap、plan 或 apply 安装或配置。
+
+适配器探测到 advisor-runtime protocol v1 后，应在发送前后登记状态。原生传输
+结果含糊时必须进入 `UNKNOWN` 并按相同 `REQUEST_ID` 只读对账；只有明确确认请求
+不存在，才允许使用 Chrome 重发。运行时不可用时，适配器仍须遵守同一 send-once
+原则，但本项目不声称提供跨任务恢复保证。
 
 本仓库不保存 provider Project ID、对话 ID、Cookie、Token、账号信息、原始聊天
 记录或浏览器状态。适配器不可让外部顾问直接修改本地文件、Git、PR、Release、

@@ -1,0 +1,250 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:codex-environment:schema:advisor-request-state:1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "$schema",
+    "schema_version",
+    "runtime_version",
+    "request_id",
+    "route_key",
+    "advisor_type",
+    "request_digest",
+    "state",
+    "attempt",
+    "transport",
+    "created_at",
+    "updated_at",
+    "send_started_at",
+    "submitted_at",
+    "response_digest",
+    "advisory_status",
+    "last_reconciliation",
+    "last_error"
+  ],
+  "properties": {
+    "$schema": {
+      "const": "urn:codex-environment:schema:advisor-request-state:1"
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "runtime_version": {
+      "$ref": "#/$defs/semver"
+    },
+    "request_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+    },
+    "route_key": {
+      "$ref": "#/$defs/sha256"
+    },
+    "advisor_type": {
+      "enum": [
+        "requirements-architecture",
+        "troubleshooting",
+        "release-review"
+      ]
+    },
+    "request_digest": {
+      "$ref": "#/$defs/sha256"
+    },
+    "state": {
+      "$ref": "#/$defs/state"
+    },
+    "attempt": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "transport": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "enum": [
+            "codex-app",
+            "browser",
+            "provider-adapter",
+            "manual"
+          ]
+        }
+      ]
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "updated_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "send_started_at": {
+      "$ref": "#/$defs/nullable-date-time"
+    },
+    "submitted_at": {
+      "$ref": "#/$defs/nullable-date-time"
+    },
+    "response_digest": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/sha256"
+        }
+      ]
+    },
+    "advisory_status": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "enum": [
+            "READY",
+            "NEED_EVIDENCE",
+            "BLOCKED"
+          ]
+        }
+      ]
+    },
+    "last_reconciliation": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/reconciliation"
+        }
+      ]
+    },
+    "last_error": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/error"
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "semver": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "state": {
+      "enum": [
+        "PREPARED",
+        "SUBMITTING",
+        "UNKNOWN",
+        "SUBMITTED_CONFIRMED",
+        "RESPONSE_OBSERVED",
+        "CAPTURED",
+        "VERIFIED",
+        "RATE_LIMITED",
+        "AUTH_REQUIRED",
+        "FAILED"
+      ]
+    },
+    "nullable-date-time": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string",
+          "format": "date-time"
+        }
+      ]
+    },
+    "reconciliation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "outcome",
+        "at"
+      ],
+      "properties": {
+        "outcome": {
+          "enum": [
+            "accepted",
+            "absent",
+            "inconclusive"
+          ]
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "category",
+        "retryable",
+        "occurred_at",
+        "retry_after_seconds",
+        "resume_state"
+      ],
+      "properties": {
+        "category": {
+          "enum": [
+            "transport-ambiguous",
+            "auth-required",
+            "rate-limited",
+            "transport-failed",
+            "binding-conflict",
+            "privacy-rejected",
+            "invalid-response",
+            "provider-unavailable",
+            "model-mismatch",
+            "deadline-exceeded"
+          ]
+        },
+        "retryable": {
+          "type": "boolean"
+        },
+        "occurred_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "retry_after_seconds": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "integer",
+              "minimum": 0
+            }
+          ]
+        },
+        "resume_state": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "enum": [
+                "PREPARED",
+                "SUBMITTED_CONFIRMED",
+                "RESPONSE_OBSERVED",
+                "CAPTURED"
+              ]
+            }
+          ]
+        }
+      }
+    }
+  }
+}

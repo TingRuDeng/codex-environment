@@ -1,0 +1,1016 @@
+#!/bin/sh
+set -eu
+
+CODEX_ENV_SCRIPT_DIR=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd)
+export CODEX_ENV_SCRIPT_DIR
+. "$CODEX_ENV_SCRIPT_DIR/lib/common.sh"
+. "$CODEX_ENV_SCRIPT_DIR/lib/transaction.sh"
+
+ROOT=$(codex_env_repo_root)
+STATE_ROOT=$(codex_env_state_dir)
+RUNTIME_ROOT="$STATE_ROOT/advisor-runtime"
+REQUESTS_DIR="$RUNTIME_ROOT/requests"
+LOCK_DIR="$RUNTIME_ROOT/lock"
+RUNTIME_TMP=$(mktemp -d "${TMPDIR:-/tmp}/codex-environment-advisor.XXXXXX")
+LOCK_HELD=false
+OUTPUT_FORMAT=text
+
+cleanup() {
+  codex_env_cleanup_status=$?
+  trap - 0 HUP INT TERM
+  if [ "$LOCK_HELD" = true ]; then
+    rm -f "$LOCK_DIR/owner.json"
+    rmdir "$LOCK_DIR" 2>/dev/null || true
+  fi
+  rm -rf "$RUNTIME_TMP"
+  exit "$codex_env_cleanup_status"
+}
+trap cleanup 0 HUP INT TERM
+
+usage() {
+  cat <<'EOF'
+Usage: scripts/codex-environment advisor-runtime COMMAND [OPTIONS]
+
+Read-only commands:
+  capabilities [--json]
+  doctor [--json]
+  status --request-id ID [--json]
+  active --project-label LABEL --advisor-type TYPE [--json]
+
+Ledger mutations:
+  prepare --request-id ID --project-label LABEL --advisor-type TYPE
+          --request-digest sha256:... --privacy-reviewed [--json]
+  begin-send --request-id ID --request-digest sha256:...
+             --transport codex-app|browser|provider-adapter|manual [--json]
+  confirm-submitted --request-id ID --request-digest sha256:... [--json]
+  mark-unknown --request-id ID --request-digest sha256:... [--json]
+  reconcile --request-id ID --request-digest sha256:...
+            --outcome accepted|absent|inconclusive [--json]
+  observe-response --request-id ID --request-digest sha256:...
+                   --response-digest sha256:... [--json]
+  capture --request-id ID --request-digest sha256:...
+          --advisory-status READY|NEED_EVIDENCE|BLOCKED [--json]
+  verify --request-id ID --request-digest sha256:... [--json]
+  mark-error --request-id ID --request-digest sha256:...
+             --category CATEGORY [--retry-after SECONDS] [--json]
+  resume --request-id ID --request-digest sha256:...
+         --condition auth-restored|retry-window-elapsed [--json]
+
+This command never sends a request. It records only hashes and bounded status
+metadata so a provider adapter can enforce send-once and explicit recovery.
+EOF
+}
+
+timestamp() {
+  date -u '+%Y-%m-%dT%H:%M:%SZ'
+}
+
+require_jq() {
+  codex_env_have jq || codex_env_die "advisor-runtime requires jq"
+}
+
+valid_request_id() {
+  printf '%s\n' "$1" |
+    grep -E '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$' >/dev/null 2>&1
+}
+
+valid_advisor_type() {
+  case "$1" in
+    requirements-architecture | troubleshooting | release-review)
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+valid_project_label() {
+  jq -en --arg value "$1" '
+    ($value | length) >= 1 and
+    ($value | length) <= 200 and
+    all(($value | explode)[]; . >= 32 and . != 127)
+  ' >/dev/null
+}
+
+valid_transport() {
+  case "$1" in
+    codex-app | browser | provider-adapter | manual)
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+valid_advisory_status() {
+  case "$1" in
+    READY | NEED_EVIDENCE | BLOCKED)
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+valid_error_category() {
+  case "$1" in
+    auth-required | rate-limited | transport-failed | binding-conflict | \
+      privacy-rejected | invalid-response | provider-unavailable | \
+      model-mismatch | deadline-exceeded)
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+request_path() {
+  printf '%s/%s.json\n' "$REQUESTS_DIR" "$1"
+}
+
+request_reference() {
+  printf 'xdg:codex-environment/advisor-runtime/requests/%s.json\n' "$1"
+}
+
+route_key() {
+  codex_env_route_label=$1
+  codex_env_route_advisor=$2
+  codex_env_route_input="$RUNTIME_TMP/route.json"
+  jq -cnS \
+    --arg project_label "$codex_env_route_label" \
+    --arg advisor_type "$codex_env_route_advisor" \
+    '{project_label: $project_label, advisor_type: $advisor_type}' \
+    >"$codex_env_route_input" || return 1
+  codex_env_route_digest=$(codex_env_sha256_file "$codex_env_route_input") ||
+    return 1
+  printf 'sha256:%s\n' "$codex_env_route_digest"
+}
+
+active_state() {
+  case "$1" in
+    PREPARED | SUBMITTING | UNKNOWN | SUBMITTED_CONFIRMED | \
+      RESPONSE_OBSERVED | CAPTURED | AUTH_REQUIRED | RATE_LIMITED)
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+validate_ledger() {
+  codex_env_ledger=$1
+  [ -f "$codex_env_ledger" ] || return 1
+  [ ! -L "$codex_env_ledger" ] || return 1
+  jq -e '
+    (keys | sort) == [
+      "$schema",
+      "advisor_type",
+      "advisory_status",
+      "attempt",
+      "created_at",
+      "last_error",
+      "last_reconciliation",
+      "request_digest",
+      "request_id",
+      "response_digest",
+      "route_key",
+      "runtime_version",
+      "schema_version",
+      "send_started_at",
+      "state",
+      "submitted_at",
+      "transport",
+      "updated_at"
+    ] and
+    .["$schema"] == "urn:codex-environment:schema:advisor-request-state:1" and
+    .schema_version == 1 and
+    (.runtime_version | type == "string" and
+      test("^[0-9]+\\.[0-9]+\\.[0-9]+$")) and
+    (.request_id | type == "string" and
+      test("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")) and
+    (.route_key | type == "string" and test("^sha256:[0-9a-f]{64}$")) and
+    (.advisor_type == "requirements-architecture" or
+      .advisor_type == "troubleshooting" or
+      .advisor_type == "release-review") and
+    (.request_digest | type == "string" and
+      test("^sha256:[0-9a-f]{64}$")) and
+    (.state == "PREPARED" or
+      .state == "SUBMITTING" or
+      .state == "UNKNOWN" or
+      .state == "SUBMITTED_CONFIRMED" or
+      .state == "RESPONSE_OBSERVED" or
+      .state == "CAPTURED" or
+      .state == "VERIFIED" or
+      .state == "RATE_LIMITED" or
+      .state == "AUTH_REQUIRED" or
+      .state == "FAILED") and
+    (.attempt | type == "number" and floor == . and . >= 1) and
+    (.created_at | type == "string" and
+      test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")) and
+    (.updated_at | type == "string" and
+      test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")) and
+    (.transport == null or
+      .transport == "codex-app" or
+      .transport == "browser" or
+      .transport == "provider-adapter" or
+      .transport == "manual") and
+    (.send_started_at == null or
+      (.send_started_at | type == "string" and test("Z$"))) and
+    (.submitted_at == null or
+      (.submitted_at | type == "string" and test("Z$"))) and
+    (.response_digest == null or
+      (.response_digest | type == "string" and
+        test("^sha256:[0-9a-f]{64}$"))) and
+    (.advisory_status == null or
+      .advisory_status == "READY" or
+      .advisory_status == "NEED_EVIDENCE" or
+      .advisory_status == "BLOCKED") and
+    (
+      .last_reconciliation == null or
+      (
+        (.last_reconciliation | keys | sort) == ["at", "outcome"] and
+        (.last_reconciliation.outcome == "accepted" or
+          .last_reconciliation.outcome == "absent" or
+          .last_reconciliation.outcome == "inconclusive") and
+        (.last_reconciliation.at | type == "string" and test("Z$"))
+      )
+    ) and
+    (
+      .last_error == null or
+      (
+        (.last_error | keys | sort) == [
+          "category",
+          "occurred_at",
+          "resume_state",
+          "retry_after_seconds",
+          "retryable"
+        ] and
+        (.last_error.category == "transport-ambiguous" or
+          .last_error.category == "auth-required" or
+          .last_error.category == "rate-limited" or
+          .last_error.category == "transport-failed" or
+          .last_error.category == "binding-conflict" or
+          .last_error.category == "privacy-rejected" or
+          .last_error.category == "invalid-response" or
+          .last_error.category == "provider-unavailable" or
+          .last_error.category == "model-mismatch" or
+          .last_error.category == "deadline-exceeded") and
+        (.last_error.retryable | type == "boolean") and
+        (.last_error.occurred_at | type == "string" and test("Z$")) and
+        (.last_error.retry_after_seconds == null or
+          (.last_error.retry_after_seconds | type == "number" and
+            floor == . and . >= 0)) and
+        (.last_error.resume_state == null or
+          .last_error.resume_state == "PREPARED" or
+          .last_error.resume_state == "SUBMITTED_CONFIRMED" or
+          .last_error.resume_state == "RESPONSE_OBSERVED" or
+          .last_error.resume_state == "CAPTURED")
+      )
+    ) and
+    (
+      if .state == "PREPARED" then
+        .transport == null and .send_started_at == null and
+        .submitted_at == null and .response_digest == null and
+        .advisory_status == null and .last_error == null
+      elif .state == "SUBMITTING" then
+        .transport != null and .send_started_at != null and
+        .submitted_at == null and .response_digest == null and
+        .advisory_status == null and .last_error == null
+      elif .state == "UNKNOWN" then
+        .transport != null and .send_started_at != null and
+        .submitted_at == null and .response_digest == null and
+        .advisory_status == null and
+        .last_error.category == "transport-ambiguous" and
+        .last_error.retryable == false and
+        .last_error.resume_state == null
+      elif .state == "SUBMITTED_CONFIRMED" then
+        .transport != null and .send_started_at != null and
+        .submitted_at != null and .response_digest == null and
+        .advisory_status == null and .last_error == null
+      elif .state == "RESPONSE_OBSERVED" then
+        .transport != null and .submitted_at != null and
+        .response_digest != null and .advisory_status == null and
+        .last_error == null
+      elif .state == "CAPTURED" or .state == "VERIFIED" then
+        .transport != null and .submitted_at != null and
+        .response_digest != null and .advisory_status != null and
+        .last_error == null
+      elif .state == "AUTH_REQUIRED" then
+        .last_error.category == "auth-required" and
+        .last_error.retryable == true and
+        .last_error.resume_state != null
+      elif .state == "RATE_LIMITED" then
+        .last_error.category == "rate-limited" and
+        .last_error.retryable == true and
+        .last_error.resume_state != null
+      elif .state == "FAILED" then
+        .last_error != null and .last_error.retryable == false and
+        .last_error.resume_state == null
+      else false
+      end
+    )
+  ' "$codex_env_ledger" >/dev/null
+}
+
+prepare_runtime_state() {
+  codex_env_prepare_state_subdir "advisor-runtime/requests" ||
+    codex_env_die "unable to prepare private advisor runtime state"
+}
+
+acquire_lock() {
+  codex_env_lock_operation=$1
+  prepare_runtime_state
+  if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+    codex_env_die "advisor runtime is locked; inspect the local owner record before manual recovery"
+  fi
+  chmod 700 "$LOCK_DIR" || codex_env_die "unable to protect advisor runtime lock"
+  LOCK_HELD=true
+  jq -n \
+    --arg operation "$codex_env_lock_operation" \
+    --argjson pid "$$" \
+    --arg acquired_at "$(timestamp)" '
+      {
+        schema_version: 1,
+        operation: $operation,
+        pid: $pid,
+        acquired_at: $acquired_at
+      }
+    ' >"$RUNTIME_TMP/owner.json" ||
+    codex_env_die "unable to build advisor runtime owner record"
+  codex_env_atomic_json_write "$RUNTIME_TMP/owner.json" "$LOCK_DIR/owner.json" ||
+    codex_env_die "unable to record advisor runtime lock owner"
+}
+
+validate_all_ledgers() {
+  [ -d "$REQUESTS_DIR" ] || return 0
+  [ ! -L "$REQUESTS_DIR" ] || return 1
+  for codex_env_request_file in "$REQUESTS_DIR"/*.json; do
+    [ -e "$codex_env_request_file" ] || continue
+    codex_env_request_name=${codex_env_request_file##*/}
+    codex_env_request_name=${codex_env_request_name%.json}
+    valid_request_id "$codex_env_request_name" || return 1
+    codex_env_assert_safe_state_file "$codex_env_request_file" || return 1
+    validate_ledger "$codex_env_request_file" || return 1
+    [ "$(jq -r '.request_id' "$codex_env_request_file")" = \
+      "$codex_env_request_name" ] || return 1
+  done
+}
+
+ensure_single_flight() {
+  codex_env_single_route=$1
+  codex_env_single_self=$2
+  validate_all_ledgers ||
+    codex_env_die "advisor runtime contains an invalid request ledger"
+  [ -d "$REQUESTS_DIR" ] || return 0
+  for codex_env_single_file in "$REQUESTS_DIR"/*.json; do
+    [ -e "$codex_env_single_file" ] || continue
+    codex_env_single_id=$(jq -r '.request_id' "$codex_env_single_file")
+    codex_env_single_key=$(jq -r '.route_key' "$codex_env_single_file")
+    codex_env_single_state=$(jq -r '.state' "$codex_env_single_file")
+    if [ "$codex_env_single_key" = "$codex_env_single_route" ] &&
+      [ "$codex_env_single_id" != "$codex_env_single_self" ] &&
+      active_state "$codex_env_single_state"; then
+      codex_env_die "another request is active for this project and advisor type"
+    fi
+  done
+}
+
+load_request() {
+  valid_request_id "$REQUEST_ID" || codex_env_die "invalid request id"
+  REQUEST_FILE=$(request_path "$REQUEST_ID")
+  [ -d "$STATE_ROOT" ] && [ ! -L "$STATE_ROOT" ] ||
+    codex_env_die "advisor request does not exist"
+  [ -d "$RUNTIME_ROOT" ] && [ ! -L "$RUNTIME_ROOT" ] ||
+    codex_env_die "advisor request does not exist"
+  [ -d "$REQUESTS_DIR" ] && [ ! -L "$REQUESTS_DIR" ] ||
+    codex_env_die "advisor request does not exist"
+  codex_env_assert_safe_state_file "$REQUEST_FILE" ||
+    codex_env_die "unsafe advisor request ledger path"
+  [ -f "$REQUEST_FILE" ] || codex_env_die "advisor request does not exist"
+  validate_ledger "$REQUEST_FILE" ||
+    codex_env_die "advisor request ledger is invalid"
+}
+
+require_digest_binding() {
+  codex_env_valid_digest "$REQUEST_DIGEST" ||
+    codex_env_die "request digest must be sha256:<64 lowercase hex>"
+  [ "$(jq -r '.request_digest' "$REQUEST_FILE")" = "$REQUEST_DIGEST" ] ||
+    codex_env_die "request digest does not match the prepared request"
+}
+
+require_state() {
+  codex_env_expected_state=$1
+  codex_env_actual_state=$(jq -r '.state' "$REQUEST_FILE")
+  [ "$codex_env_actual_state" = "$codex_env_expected_state" ] ||
+    codex_env_die "invalid transition from $codex_env_actual_state"
+}
+
+write_next_ledger() {
+  validate_ledger "$NEXT_LEDGER" ||
+    codex_env_die "refusing to write an invalid advisor request ledger"
+  codex_env_atomic_json_write "$NEXT_LEDGER" "$REQUEST_FILE" ||
+    codex_env_die "unable to persist advisor request ledger"
+}
+
+emit_ledger() {
+  codex_env_emit_file=$1
+  if [ "$OUTPUT_FORMAT" = json ]; then
+    jq -cS . "$codex_env_emit_file"
+  else
+    jq -r '
+      "ADVISOR-RUNTIME request=\(.request_id) state=\(.state) attempt=\(.attempt)"
+    ' "$codex_env_emit_file"
+  fi
+}
+
+emit_document() {
+  codex_env_emit_document=$1
+  if [ "$OUTPUT_FORMAT" = json ]; then
+    jq -cS . "$codex_env_emit_document"
+  else
+    jq -r '.summary' "$codex_env_emit_document"
+  fi
+}
+
+REQUEST_ID=
+PROJECT_LABEL=
+ADVISOR_TYPE=
+REQUEST_DIGEST=
+TRANSPORT=
+OUTCOME=
+RESPONSE_DIGEST=
+ADVISORY_STATUS=
+ERROR_CATEGORY=
+RETRY_AFTER=
+RESUME_CONDITION=
+PRIVACY_REVIEWED=false
+
+parse_options() {
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --request-id)
+        [ "$#" -ge 2 ] || codex_env_die "--request-id requires a value"
+        REQUEST_ID=$2
+        shift 2
+        ;;
+      --project-label)
+        [ "$#" -ge 2 ] || codex_env_die "--project-label requires a value"
+        PROJECT_LABEL=$2
+        shift 2
+        ;;
+      --advisor-type)
+        [ "$#" -ge 2 ] || codex_env_die "--advisor-type requires a value"
+        ADVISOR_TYPE=$2
+        shift 2
+        ;;
+      --request-digest)
+        [ "$#" -ge 2 ] || codex_env_die "--request-digest requires a value"
+        REQUEST_DIGEST=$2
+        shift 2
+        ;;
+      --transport)
+        [ "$#" -ge 2 ] || codex_env_die "--transport requires a value"
+        TRANSPORT=$2
+        shift 2
+        ;;
+      --outcome)
+        [ "$#" -ge 2 ] || codex_env_die "--outcome requires a value"
+        OUTCOME=$2
+        shift 2
+        ;;
+      --response-digest)
+        [ "$#" -ge 2 ] || codex_env_die "--response-digest requires a value"
+        RESPONSE_DIGEST=$2
+        shift 2
+        ;;
+      --advisory-status)
+        [ "$#" -ge 2 ] || codex_env_die "--advisory-status requires a value"
+        ADVISORY_STATUS=$2
+        shift 2
+        ;;
+      --category)
+        [ "$#" -ge 2 ] || codex_env_die "--category requires a value"
+        ERROR_CATEGORY=$2
+        shift 2
+        ;;
+      --retry-after)
+        [ "$#" -ge 2 ] || codex_env_die "--retry-after requires a value"
+        RETRY_AFTER=$2
+        shift 2
+        ;;
+      --condition)
+        [ "$#" -ge 2 ] || codex_env_die "--condition requires a value"
+        RESUME_CONDITION=$2
+        shift 2
+        ;;
+      --privacy-reviewed)
+        PRIVACY_REVIEWED=true
+        shift
+        ;;
+      --json)
+        OUTPUT_FORMAT=json
+        shift
+        ;;
+      *)
+        codex_env_die "unknown advisor-runtime option: $1"
+        ;;
+    esac
+  done
+}
+
+require_jq
+COMMAND=${1:-help}
+[ "$#" -eq 0 ] || shift
+parse_options "$@"
+
+case "$COMMAND" in
+  capabilities)
+    jq -n \
+      --arg runtime_version "$(sed -n '1p' "$ROOT/VERSION")" '
+      {
+        schema_version: 1,
+        runtime_version: $runtime_version,
+        protocol_version: 1,
+        transport_included: false,
+        states: [
+          "PREPARED",
+          "SUBMITTING",
+          "UNKNOWN",
+          "SUBMITTED_CONFIRMED",
+          "RESPONSE_OBSERVED",
+          "CAPTURED",
+          "VERIFIED",
+          "RATE_LIMITED",
+          "AUTH_REQUIRED",
+          "FAILED"
+        ],
+        guarantees: {
+          send_once: true,
+          unknown_requires_reconciliation: true,
+          single_flight_scope: "project-label-and-advisor-type",
+          raw_content_persisted: false,
+          remote_identifiers_persisted: false
+        },
+        summary: "advisor-runtime protocol v1 is available"
+      }
+    ' >"$RUNTIME_TMP/output.json"
+    emit_document "$RUNTIME_TMP/output.json"
+    ;;
+  doctor)
+    ledger_count=0
+    active_count=0
+    invalid_count=0
+    duplicate_route_count=0
+    lock_present=false
+    if [ -e "$STATE_ROOT" ] || [ -L "$STATE_ROOT" ]; then
+      if [ ! -d "$STATE_ROOT" ] || [ -L "$STATE_ROOT" ]; then
+        invalid_count=$((invalid_count + 1))
+      elif [ -e "$RUNTIME_ROOT" ] || [ -L "$RUNTIME_ROOT" ]; then
+        if [ ! -d "$RUNTIME_ROOT" ] || [ -L "$RUNTIME_ROOT" ]; then
+          invalid_count=$((invalid_count + 1))
+        else
+          if [ -e "$LOCK_DIR" ] || [ -L "$LOCK_DIR" ]; then
+            lock_present=true
+          fi
+          if [ -e "$REQUESTS_DIR" ] || [ -L "$REQUESTS_DIR" ]; then
+            if [ ! -d "$REQUESTS_DIR" ] || [ -L "$REQUESTS_DIR" ]; then
+              invalid_count=$((invalid_count + 1))
+            else
+              : >"$RUNTIME_TMP/active-routes"
+              for request_file in "$REQUESTS_DIR"/*.json; do
+                [ -e "$request_file" ] || continue
+                ledger_count=$((ledger_count + 1))
+                request_name=${request_file##*/}
+                request_name=${request_name%.json}
+                if valid_request_id "$request_name" &&
+                  codex_env_assert_safe_state_file "$request_file" &&
+                  validate_ledger "$request_file" &&
+                  [ "$(jq -r '.request_id' "$request_file")" = \
+                    "$request_name" ]; then
+                  request_state=$(jq -r '.state' "$request_file")
+                  if active_state "$request_state"; then
+                    active_count=$((active_count + 1))
+                    jq -r '.route_key' "$request_file" >>"$RUNTIME_TMP/active-routes"
+                  fi
+                else
+                  invalid_count=$((invalid_count + 1))
+                fi
+              done
+              if [ -s "$RUNTIME_TMP/active-routes" ]; then
+                duplicate_route_count=$(sort "$RUNTIME_TMP/active-routes" |
+                  uniq -d | wc -l | tr -d ' ')
+              fi
+            fi
+          fi
+        fi
+      fi
+    fi
+    condition=READY
+    if [ "$lock_present" = true ] || [ "$invalid_count" -gt 0 ] ||
+      [ "$duplicate_route_count" -gt 0 ]; then
+      condition=BLOCKED
+    fi
+    jq -n \
+      --arg condition "$condition" \
+      --argjson ledger_count "$ledger_count" \
+      --argjson active_count "$active_count" \
+      --argjson lock_present "$lock_present" \
+      --argjson invalid_count "$invalid_count" \
+      --argjson duplicate_route_count "$duplicate_route_count" '
+      {
+        schema_version: 1,
+        state_reference: "xdg:codex-environment/advisor-runtime",
+        condition: $condition,
+        ledger_count: $ledger_count,
+        active_count: $active_count,
+        lock_present: $lock_present,
+        invalid_count: $invalid_count,
+        duplicate_active_route_count: $duplicate_route_count,
+        state_created: false,
+        summary: (
+          if $condition == "READY" then
+            "advisor runtime state is ready"
+          else
+            "advisor runtime state requires manual inspection"
+          end
+        )
+      }
+    ' >"$RUNTIME_TMP/output.json"
+    emit_document "$RUNTIME_TMP/output.json"
+    [ "$condition" = READY ]
+    ;;
+  status)
+    [ -n "$REQUEST_ID" ] || codex_env_die "--request-id is required"
+    load_request
+    emit_ledger "$REQUEST_FILE"
+    ;;
+  active)
+    valid_project_label "$PROJECT_LABEL" || codex_env_die "invalid project label"
+    valid_advisor_type "$ADVISOR_TYPE" || codex_env_die "invalid advisor type"
+    ROUTE_KEY=$(route_key "$PROJECT_LABEL" "$ADVISOR_TYPE") ||
+      codex_env_die "unable to derive advisor route key"
+    request_files_found=false
+    if [ -d "$REQUESTS_DIR" ]; then
+      for request_file in "$REQUESTS_DIR"/*.json; do
+        if [ -e "$request_file" ]; then
+          request_files_found=true
+          break
+        fi
+      done
+    fi
+    if [ "$request_files_found" = false ]; then
+      printf '[]\n' >"$RUNTIME_TMP/output.json"
+    else
+      validate_all_ledgers ||
+        codex_env_die "advisor runtime contains an invalid request ledger"
+      jq -s --arg route_key "$ROUTE_KEY" '
+        map(select(
+          .route_key == $route_key and
+          (
+            .state == "PREPARED" or
+            .state == "SUBMITTING" or
+            .state == "UNKNOWN" or
+            .state == "SUBMITTED_CONFIRMED" or
+            .state == "RESPONSE_OBSERVED" or
+            .state == "CAPTURED" or
+            .state == "AUTH_REQUIRED" or
+            .state == "RATE_LIMITED"
+          )
+        ))
+      ' "$REQUESTS_DIR"/*.json >"$RUNTIME_TMP/output.json"
+    fi
+    if [ "$OUTPUT_FORMAT" = json ]; then
+      jq -cS . "$RUNTIME_TMP/output.json"
+    else
+      jq -r '"ADVISOR-RUNTIME active=\(length)"' "$RUNTIME_TMP/output.json"
+    fi
+    ;;
+  prepare)
+    valid_request_id "$REQUEST_ID" || codex_env_die "invalid request id"
+    valid_project_label "$PROJECT_LABEL" || codex_env_die "invalid project label"
+    valid_advisor_type "$ADVISOR_TYPE" || codex_env_die "invalid advisor type"
+    codex_env_valid_digest "$REQUEST_DIGEST" ||
+      codex_env_die "request digest must be sha256:<64 lowercase hex>"
+    [ "$PRIVACY_REVIEWED" = true ] ||
+      codex_env_die "--privacy-reviewed is required"
+    ROUTE_KEY=$(route_key "$PROJECT_LABEL" "$ADVISOR_TYPE") ||
+      codex_env_die "unable to derive advisor route key"
+    acquire_lock prepare
+    REQUEST_FILE=$(request_path "$REQUEST_ID")
+    if [ -e "$REQUEST_FILE" ] || [ -L "$REQUEST_FILE" ]; then
+      codex_env_assert_safe_state_file "$REQUEST_FILE" &&
+        validate_ledger "$REQUEST_FILE" ||
+        codex_env_die "existing advisor request ledger is invalid"
+      if jq -e \
+        --arg route_key "$ROUTE_KEY" \
+        --arg advisor_type "$ADVISOR_TYPE" \
+        --arg request_digest "$REQUEST_DIGEST" '
+          .route_key == $route_key and
+          .advisor_type == $advisor_type and
+          .request_digest == $request_digest and
+          .state == "PREPARED"
+        ' "$REQUEST_FILE" >/dev/null; then
+        emit_ledger "$REQUEST_FILE"
+        exit 0
+      fi
+      codex_env_die "request id already exists with different or advanced state"
+    fi
+    ensure_single_flight "$ROUTE_KEY" "$REQUEST_ID"
+    NOW=$(timestamp)
+    jq -n \
+      --arg runtime_version "$(sed -n '1p' "$ROOT/VERSION")" \
+      --arg request_id "$REQUEST_ID" \
+      --arg route_key "$ROUTE_KEY" \
+      --arg advisor_type "$ADVISOR_TYPE" \
+      --arg request_digest "$REQUEST_DIGEST" \
+      --arg now "$NOW" '
+      {
+        "$schema": "urn:codex-environment:schema:advisor-request-state:1",
+        schema_version: 1,
+        runtime_version: $runtime_version,
+        request_id: $request_id,
+        route_key: $route_key,
+        advisor_type: $advisor_type,
+        request_digest: $request_digest,
+        state: "PREPARED",
+        attempt: 1,
+        transport: null,
+        created_at: $now,
+        updated_at: $now,
+        send_started_at: null,
+        submitted_at: null,
+        response_digest: null,
+        advisory_status: null,
+        last_reconciliation: null,
+        last_error: null
+      }
+    ' >"$RUNTIME_TMP/next.json"
+    NEXT_LEDGER="$RUNTIME_TMP/next.json"
+    write_next_ledger
+    emit_ledger "$REQUEST_FILE"
+    ;;
+  begin-send)
+    [ -n "$REQUEST_ID" ] || codex_env_die "--request-id is required"
+    valid_transport "$TRANSPORT" || codex_env_die "invalid transport"
+    acquire_lock begin-send
+    load_request
+    require_digest_binding
+    require_state PREPARED
+    ensure_single_flight "$(jq -r '.route_key' "$REQUEST_FILE")" "$REQUEST_ID"
+    jq --arg transport "$TRANSPORT" --arg now "$(timestamp)" '
+      .state = "SUBMITTING" |
+      .transport = $transport |
+      .send_started_at = $now |
+      .updated_at = $now |
+      .last_reconciliation = null
+    ' "$REQUEST_FILE" >"$RUNTIME_TMP/next.json"
+    NEXT_LEDGER="$RUNTIME_TMP/next.json"
+    write_next_ledger
+    emit_ledger "$REQUEST_FILE"
+    ;;
+  confirm-submitted)
+    [ -n "$REQUEST_ID" ] || codex_env_die "--request-id is required"
+    acquire_lock confirm-submitted
+    load_request
+    require_digest_binding
+    require_state SUBMITTING
+    jq --arg now "$(timestamp)" '
+      .state = "SUBMITTED_CONFIRMED" |
+      .submitted_at = $now |
+      .updated_at = $now
+    ' "$REQUEST_FILE" >"$RUNTIME_TMP/next.json"
+    NEXT_LEDGER="$RUNTIME_TMP/next.json"
+    write_next_ledger
+    emit_ledger "$REQUEST_FILE"
+    ;;
+  mark-unknown)
+    [ -n "$REQUEST_ID" ] || codex_env_die "--request-id is required"
+    acquire_lock mark-unknown
+    load_request
+    require_digest_binding
+    require_state SUBMITTING
+    jq --arg now "$(timestamp)" '
+      .state = "UNKNOWN" |
+      .updated_at = $now |
+      .last_error = {
+        category: "transport-ambiguous",
+        retryable: false,
+        occurred_at: $now,
+        retry_after_seconds: null,
+        resume_state: null
+      }
+    ' "$REQUEST_FILE" >"$RUNTIME_TMP/next.json"
+    NEXT_LEDGER="$RUNTIME_TMP/next.json"
+    write_next_ledger
+    emit_ledger "$REQUEST_FILE"
+    ;;
+  reconcile)
+    [ -n "$REQUEST_ID" ] || codex_env_die "--request-id is required"
+    case "$OUTCOME" in
+      accepted | absent | inconclusive) ;;
+      *) codex_env_die "invalid reconciliation outcome" ;;
+    esac
+    acquire_lock reconcile
+    load_request
+    require_digest_binding
+    require_state UNKNOWN
+    NOW=$(timestamp)
+    case "$OUTCOME" in
+      accepted)
+        jq --arg now "$NOW" '
+          .state = "SUBMITTED_CONFIRMED" |
+          .submitted_at = $now |
+          .updated_at = $now |
+          .last_reconciliation = {outcome: "accepted", at: $now} |
+          .last_error = null
+        ' "$REQUEST_FILE" >"$RUNTIME_TMP/next.json"
+        ;;
+      absent)
+        jq --arg now "$NOW" '
+          .state = "PREPARED" |
+          .attempt += 1 |
+          .transport = null |
+          .send_started_at = null |
+          .submitted_at = null |
+          .response_digest = null |
+          .advisory_status = null |
+          .updated_at = $now |
+          .last_reconciliation = {outcome: "absent", at: $now} |
+          .last_error = null
+        ' "$REQUEST_FILE" >"$RUNTIME_TMP/next.json"
+        ;;
+      inconclusive)
+        jq --arg now "$NOW" '
+          .updated_at = $now |
+          .last_reconciliation = {outcome: "inconclusive", at: $now}
+        ' "$REQUEST_FILE" >"$RUNTIME_TMP/next.json"
+        ;;
+    esac
+    NEXT_LEDGER="$RUNTIME_TMP/next.json"
+    write_next_ledger
+    emit_ledger "$REQUEST_FILE"
+    ;;
+  observe-response)
+    [ -n "$REQUEST_ID" ] || codex_env_die "--request-id is required"
+    codex_env_valid_digest "$RESPONSE_DIGEST" ||
+      codex_env_die "response digest must be sha256:<64 lowercase hex>"
+    acquire_lock observe-response
+    load_request
+    require_digest_binding
+    require_state SUBMITTED_CONFIRMED
+    jq --arg response_digest "$RESPONSE_DIGEST" --arg now "$(timestamp)" '
+      .state = "RESPONSE_OBSERVED" |
+      .response_digest = $response_digest |
+      .updated_at = $now
+    ' "$REQUEST_FILE" >"$RUNTIME_TMP/next.json"
+    NEXT_LEDGER="$RUNTIME_TMP/next.json"
+    write_next_ledger
+    emit_ledger "$REQUEST_FILE"
+    ;;
+  capture)
+    [ -n "$REQUEST_ID" ] || codex_env_die "--request-id is required"
+    valid_advisory_status "$ADVISORY_STATUS" ||
+      codex_env_die "invalid advisory status"
+    acquire_lock capture
+    load_request
+    require_digest_binding
+    require_state RESPONSE_OBSERVED
+    jq --arg advisory_status "$ADVISORY_STATUS" --arg now "$(timestamp)" '
+      .state = "CAPTURED" |
+      .advisory_status = $advisory_status |
+      .updated_at = $now
+    ' "$REQUEST_FILE" >"$RUNTIME_TMP/next.json"
+    NEXT_LEDGER="$RUNTIME_TMP/next.json"
+    write_next_ledger
+    emit_ledger "$REQUEST_FILE"
+    ;;
+  verify)
+    [ -n "$REQUEST_ID" ] || codex_env_die "--request-id is required"
+    acquire_lock verify
+    load_request
+    require_digest_binding
+    require_state CAPTURED
+    jq --arg now "$(timestamp)" '
+      .state = "VERIFIED" |
+      .updated_at = $now
+    ' "$REQUEST_FILE" >"$RUNTIME_TMP/next.json"
+    NEXT_LEDGER="$RUNTIME_TMP/next.json"
+    write_next_ledger
+    emit_ledger "$REQUEST_FILE"
+    ;;
+  mark-error)
+    [ -n "$REQUEST_ID" ] || codex_env_die "--request-id is required"
+    valid_error_category "$ERROR_CATEGORY" || codex_env_die "invalid error category"
+    if [ -n "$RETRY_AFTER" ]; then
+      printf '%s\n' "$RETRY_AFTER" |
+        grep -E '^[0-9]+$' >/dev/null 2>&1 ||
+        codex_env_die "--retry-after must be a non-negative integer"
+    fi
+    [ "$ERROR_CATEGORY" = rate-limited ] || [ -z "$RETRY_AFTER" ] ||
+      codex_env_die "--retry-after is only valid for rate-limited"
+    acquire_lock mark-error
+    load_request
+    require_digest_binding
+    CURRENT_STATE=$(jq -r '.state' "$REQUEST_FILE")
+    case "$CURRENT_STATE" in
+      PREPARED | SUBMITTED_CONFIRMED | RESPONSE_OBSERVED | CAPTURED) ;;
+      *) codex_env_die "invalid transition from $CURRENT_STATE" ;;
+    esac
+    TARGET_STATE=FAILED
+    RETRYABLE=false
+    RESUME_STATE=null
+    if [ "$ERROR_CATEGORY" = auth-required ]; then
+      TARGET_STATE=AUTH_REQUIRED
+      RETRYABLE=true
+    elif [ "$ERROR_CATEGORY" = rate-limited ]; then
+      TARGET_STATE=RATE_LIMITED
+      RETRYABLE=true
+    fi
+    if [ "$RETRYABLE" = true ]; then
+      case "$CURRENT_STATE" in
+        PREPARED) RESUME_STATE=PREPARED ;;
+        *) RESUME_STATE=$CURRENT_STATE ;;
+      esac
+    fi
+    if [ -n "$RETRY_AFTER" ]; then
+      RETRY_AFTER_JSON=$RETRY_AFTER
+    else
+      RETRY_AFTER_JSON=null
+    fi
+    jq \
+      --arg target_state "$TARGET_STATE" \
+      --arg category "$ERROR_CATEGORY" \
+      --argjson retryable "$RETRYABLE" \
+      --arg resume_state "$RESUME_STATE" \
+      --argjson retry_after "$RETRY_AFTER_JSON" \
+      --arg now "$(timestamp)" '
+      .state = $target_state |
+      .updated_at = $now |
+      .last_error = {
+        category: $category,
+        retryable: $retryable,
+        occurred_at: $now,
+        retry_after_seconds: $retry_after,
+        resume_state: (
+          if $resume_state == "null" then null else $resume_state end
+        )
+      }
+    ' "$REQUEST_FILE" >"$RUNTIME_TMP/next.json"
+    NEXT_LEDGER="$RUNTIME_TMP/next.json"
+    write_next_ledger
+    emit_ledger "$REQUEST_FILE"
+    ;;
+  resume)
+    [ -n "$REQUEST_ID" ] || codex_env_die "--request-id is required"
+    case "$RESUME_CONDITION" in
+      auth-restored | retry-window-elapsed) ;;
+      *) codex_env_die "invalid resume condition" ;;
+    esac
+    acquire_lock resume
+    load_request
+    require_digest_binding
+    CURRENT_STATE=$(jq -r '.state' "$REQUEST_FILE")
+    ERROR_CATEGORY=$(jq -r '.last_error.category // empty' "$REQUEST_FILE")
+    case "$CURRENT_STATE:$RESUME_CONDITION:$ERROR_CATEGORY" in
+      AUTH_REQUIRED:auth-restored:auth-required | \
+        RATE_LIMITED:retry-window-elapsed:rate-limited) ;;
+      *) codex_env_die "resume condition does not match the current error state" ;;
+    esac
+    RESUME_STATE=$(jq -r '.last_error.resume_state' "$REQUEST_FILE")
+    NOW=$(timestamp)
+    if [ "$RESUME_STATE" = PREPARED ]; then
+      jq --arg now "$NOW" '
+        .state = "PREPARED" |
+        .transport = null |
+        .send_started_at = null |
+        .submitted_at = null |
+        .response_digest = null |
+        .advisory_status = null |
+        .updated_at = $now |
+        .last_error = null
+      ' "$REQUEST_FILE" >"$RUNTIME_TMP/next.json"
+    else
+      jq --arg resume_state "$RESUME_STATE" --arg now "$NOW" '
+        .state = $resume_state |
+        .updated_at = $now |
+        .last_error = null
+      ' "$REQUEST_FILE" >"$RUNTIME_TMP/next.json"
+    fi
+    NEXT_LEDGER="$RUNTIME_TMP/next.json"
+    write_next_ledger
+    emit_ledger "$REQUEST_FILE"
+    ;;
+  help | --help | -h)
+    usage
+    ;;
+  *)
+    printf 'ERROR: unknown advisor-runtime command: %s\n' "$COMMAND" >&2
+    usage >&2
+    exit 64
+    ;;
+esac

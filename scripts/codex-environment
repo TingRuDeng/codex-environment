@@ -1,7 +1,24 @@
 #!/bin/sh
 set -eu
 
-CODEX_ENV_SCRIPT_DIR=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd)
+CODEX_ENV_ENTRY=$0
+CODEX_ENV_LINK_DEPTH=0
+while [ -L "$CODEX_ENV_ENTRY" ]; do
+  CODEX_ENV_LINK_DEPTH=$((CODEX_ENV_LINK_DEPTH + 1))
+  [ "$CODEX_ENV_LINK_DEPTH" -le 16 ] || {
+    printf 'ERROR: too many launcher symlinks\n' >&2
+    exit 1
+  }
+  CODEX_ENV_LINK=$(readlink "$CODEX_ENV_ENTRY") || {
+    printf 'ERROR: unable to resolve launcher symlink\n' >&2
+    exit 1
+  }
+  case "$CODEX_ENV_LINK" in
+    /*) CODEX_ENV_ENTRY=$CODEX_ENV_LINK ;;
+    *) CODEX_ENV_ENTRY=$(dirname -- "$CODEX_ENV_ENTRY")/$CODEX_ENV_LINK ;;
+  esac
+done
+CODEX_ENV_SCRIPT_DIR=$(CDPATH= cd -P -- "$(dirname -- "$CODEX_ENV_ENTRY")" && pwd)
 
 usage() {
   cat <<'EOF'
@@ -16,6 +33,10 @@ Read-only commands:
   migrate    inspect local state-schema compatibility without writing
   doctor     validate the environment contract
   audit      validate the contract and Skill provenance
+
+Optional advisor reliability commands:
+  advisor-runtime
+             coordinate send-once and recovery without provider transport
 
 Controlled mutation commands:
   apply      execute an approved apply plan with lock, backup, and verification
@@ -64,6 +85,9 @@ case "$COMMAND" in
   audit)
     "$CODEX_ENV_SCRIPT_DIR/doctor"
     exec "$CODEX_ENV_SCRIPT_DIR/skill-audit" "$@"
+    ;;
+  advisor-runtime)
+    exec "$CODEX_ENV_SCRIPT_DIR/advisor-runtime" "$@"
     ;;
   version)
     ROOT=$(CDPATH= cd -P -- "$CODEX_ENV_SCRIPT_DIR/.." && pwd)

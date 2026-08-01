@@ -1,0 +1,159 @@
+{
+  "$schema": "../schemas/advisor-runtime.schema.json",
+  "schema_version": 1,
+  "contract_version": "1.5.0",
+  "role": "optional-advisor-reliability-control-plane",
+  "protocol_version": 1,
+  "command": "codex-environment advisor-runtime",
+  "runtime": {
+    "core_required": false,
+    "transport_included": false,
+    "implicit_network": false,
+    "automatic_browser_control": false,
+    "credentials_managed": false,
+    "provider_conversation_state_managed": false,
+    "may_authorize_mutation": false
+  },
+  "state": {
+    "reference": "xdg:codex-environment/advisor-runtime",
+    "ledger_schema": "schemas/advisor-request-state.schema.json",
+    "atomic_single_file_write": true,
+    "exclusive_mutation_lock": true,
+    "stale_lock_policy": "fail-closed-manual-recovery",
+    "single_flight_scope": "project-label-and-advisor-type"
+  },
+  "states": [
+    "PREPARED",
+    "SUBMITTING",
+    "UNKNOWN",
+    "SUBMITTED_CONFIRMED",
+    "RESPONSE_OBSERVED",
+    "CAPTURED",
+    "VERIFIED",
+    "RATE_LIMITED",
+    "AUTH_REQUIRED",
+    "FAILED"
+  ],
+  "transitions": [
+    {
+      "command": "begin-send",
+      "from": [
+        "PREPARED"
+      ],
+      "to": "SUBMITTING"
+    },
+    {
+      "command": "confirm-submitted",
+      "from": [
+        "SUBMITTING"
+      ],
+      "to": "SUBMITTED_CONFIRMED"
+    },
+    {
+      "command": "mark-unknown",
+      "from": [
+        "SUBMITTING"
+      ],
+      "to": "UNKNOWN"
+    },
+    {
+      "command": "reconcile-accepted",
+      "from": [
+        "UNKNOWN"
+      ],
+      "to": "SUBMITTED_CONFIRMED"
+    },
+    {
+      "command": "reconcile-absent",
+      "from": [
+        "UNKNOWN"
+      ],
+      "to": "PREPARED"
+    },
+    {
+      "command": "observe-response",
+      "from": [
+        "SUBMITTED_CONFIRMED"
+      ],
+      "to": "RESPONSE_OBSERVED"
+    },
+    {
+      "command": "capture",
+      "from": [
+        "RESPONSE_OBSERVED"
+      ],
+      "to": "CAPTURED"
+    },
+    {
+      "command": "verify",
+      "from": [
+        "CAPTURED"
+      ],
+      "to": "VERIFIED"
+    },
+    {
+      "command": "mark-error",
+      "from": [
+        "PREPARED",
+        "SUBMITTED_CONFIRMED",
+        "RESPONSE_OBSERVED",
+        "CAPTURED"
+      ],
+      "to": "AUTH_REQUIRED|RATE_LIMITED|FAILED"
+    },
+    {
+      "command": "resume",
+      "from": [
+        "AUTH_REQUIRED",
+        "RATE_LIMITED"
+      ],
+      "to": "recorded-resume-state"
+    }
+  ],
+  "guarantees": {
+    "send_once": true,
+    "unknown_requires_reconciliation": true,
+    "remote_absence_required_before_resend": true,
+    "request_digest_required_for_mutation": true,
+    "privacy_attestation_required_before_prepare": true,
+    "terminal_states": [
+      "VERIFIED",
+      "FAILED"
+    ]
+  },
+  "privacy": {
+    "persisted_fields": [
+      "request-id",
+      "route-key-digest",
+      "advisor-type",
+      "request-digest",
+      "state",
+      "attempt",
+      "transport-class",
+      "timestamps",
+      "response-digest",
+      "advisory-status",
+      "bounded-error-class",
+      "reconciliation-outcome"
+    ],
+    "forbidden_persisted_fields": [
+      "project-label",
+      "advisor-title",
+      "raw-request",
+      "raw-response",
+      "provider-project-id",
+      "provider-conversation-id",
+      "provider-message-id",
+      "cookie",
+      "token",
+      "account",
+      "personal-absolute-path"
+    ]
+  },
+  "authority": {
+    "trust_level": "advisory-only",
+    "verified_means_local-review-complete": true,
+    "may_modify_project_files": false,
+    "may_authorize_git_or_release": false
+  }
+}

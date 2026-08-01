@@ -35,6 +35,7 @@ Public Tool
 5. POSIX shell 命令层实现发现、计划、受控协调、兼容检查和发布门禁。
 6. 用户 profile、observed state 与 secrets 不属于公开仓库。
 7. 外部研究只通过版本化 contract 和脱敏模板交换证据，不进入运行时。
+8. 可选顾问可靠性控制面只协调哈希账本和状态转换，不包含 provider 传输。
 
 项目不引入 Terraform/OpenTofu、OPA、Argo CD、Kubernetes controller、Ansible、Nix 或自研模板语言，只吸收它们已经验证的工程契约。
 
@@ -97,6 +98,8 @@ runs/<run-id>/state.json
 backups/<run-id>/manifest.json
 backups/<run-id>/files/<resource-id>
 lock/owner.json                 # 只在运行期间存在
+advisor-runtime/requests/<request-id>.json
+advisor-runtime/lock/owner.json # 只在运行时 mutation 期间存在
 ```
 
 公开输出只使用 `xdg:codex-environment`。state 不进入 Git。
@@ -177,18 +180,22 @@ plan digest、备份 manifest 和未漂移目标全部有效。
 
 版本有三个独立轴：
 
-- tool/contract version：语义化版本，当前 `1.4.0`；
+- tool/contract version：语义化版本，当前 `1.5.0`；
 - JSON document `schema_version`：某一文档结构的版本；
 - local `state_schema_version`：本机状态布局，当前为 1。
 
 `manifests/compatibility.json` 声明某个 release 可读取的 state 范围。`migrations/registry.json` 只登记真实存在、带 digest 的迁移。v1.0 沿用 state schema 1，因此不制造无意义的 `1 -> 2` 迁移。
 
-`update --check` 只比较显式本地候选；不联网、不 `git pull`、不切分支、不替换 checkout。`migrate --check` 只读取本机状态；未知、损坏、符号链接或更高 schema 均 fail closed。
+`update --check` 只比较显式本地候选；不联网、不 `git pull`、不切分支、不替换
+checkout。当前与候选的行为相关公开输入分别生成摘要；版本相同但摘要不同视为
+不可变发布冲突并阻断。`migrate --check` 只读取本机状态；未知、损坏、符号链接或
+更高 schema 均 fail closed。
 
 ## 发布
 
 `vX.Y.Z` tag 必须与 `VERSION`、environment contract、compatibility manifest、
-research contract 和 advisor contract 一致，并指向干净的当前 HEAD。发布门禁
+research contract、advisor contract 和 advisor runtime contract 一致，并指向
+干净的当前 HEAD。发布门禁
 执行 shell/JSON 检查、测试和 Doctor，然后从 tag tree 生成：
 
 - `codex-environment-X.Y.Z.tar.gz`
@@ -209,6 +216,8 @@ GitHub workflow 使用固定 commit SHA 的官方 checkout action，并只在 ta
   识别；写入、首次认领和 ownership proof 仍未启用。
 - v1.4：加入 provider-neutral 外部顾问契约，以项目 label 精确绑定需求与架构、
   疑难排障和发布前独立复核，provider 执行仍留在核心仓库之外。
+- v1.5：加入可选顾问可靠性控制面，以本机哈希账本、single-flight、严格状态机和
+  `UNKNOWN` 对账门禁协调外部适配器；不引入网络、浏览器、凭据或远端会话状态。
 
 ## 项目级工具策略
 
@@ -228,6 +237,11 @@ AGENTS、`.codegraph/` 和 Stop Hook opt-in marker。检测结果不包含绝对
 `manifests/advisor.json` 定义 provider-neutral 的顾问交换边界。顾问标题必须按
 唯一精确的项目 label 绑定，外部回复保持 `advisory-only`，provider 适配器、
 账号、会话和浏览器状态不进入核心。详见 `docs/advisors.md` 和 ADR-0008。
+
+`manifests/advisor-runtime.json` 定义可选的可靠性控制面。它用项目 label 与顾问
+类型的摘要建立 single-flight，只持久化请求/回复摘要和有界状态。发送、读取、
+模型检查和 Chrome 兜底仍由外部适配器执行；详见 `docs/advisor-runtime.md` 和
+ADR-0009。
 
 `manifests/research.json` 定义 provider-neutral 的证据交换边界，ChatGPT Deep
 Research 是当前参考实现。只有外部证据缺口同时需要多步骤和多来源时才显式

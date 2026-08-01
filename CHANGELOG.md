@@ -5,6 +5,29 @@ public contract at 1.0.0.
 
 ## [Unreleased]
 
+## 1.5.0 - 2026-07-31
+
+### Added
+
+- Added an optional provider-neutral advisor reliability runtime with an atomic
+  local ledger, strict request state machine, per-project/advisor single-flight
+  and explicit `UNKNOWN` reconciliation before resend.
+- Added runtime and ledger schemas, a public adapter protocol, state Doctor,
+  recovery guidance and ADR-0009.
+- Bound update candidates to the complete behavior-relevant public command and
+  contract tree; same-version content drift now fails closed.
+
+### Changed
+
+- Kept Codex App native conversation transport first while making browser
+  fallback conditional on an explicit remote-absence reconciliation.
+
+### Security
+
+- Persist only request/response digests, a hashed route key and bounded status
+  metadata. Raw prompts, raw responses, project labels, personal paths,
+  credentials and provider conversation identifiers remain forbidden.
+
 ## 1.4.0 - 2026-07-31
 
 ### Added
