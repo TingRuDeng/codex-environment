@@ -1,0 +1,206 @@
+#!/bin/sh
+set -eu
+
+CODEX_ENV_SCRIPT_DIR=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd)
+export CODEX_ENV_SCRIPT_DIR
+. "$CODEX_ENV_SCRIPT_DIR/lib/common.sh"
+
+ARCHIVE=
+VERSION=
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --archive)
+      [ "$#" -ge 2 ] || codex_env_die "--archive requires a file"
+      ARCHIVE=$2
+      shift 2
+      ;;
+    --version)
+      [ "$#" -ge 2 ] || codex_env_die "--version requires a value"
+      VERSION=$2
+      shift 2
+      ;;
+    *)
+      codex_env_die \
+        "usage: scripts/release-smoke --archive PATH --version X.Y.Z"
+      ;;
+  esac
+done
+
+[ -n "$ARCHIVE" ] || codex_env_die "--archive is required"
+[ -n "$VERSION" ] || codex_env_die "--version is required"
+printf '%s\n' "$VERSION" |
+  grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' >/dev/null 2>&1 ||
+  codex_env_die "release smoke version must be MAJOR.MINOR.PATCH"
+[ -f "$ARCHIVE" ] && [ ! -L "$ARCHIVE" ] ||
+  codex_env_die "release smoke archive must be a direct regular file"
+
+ARCHIVE_DIR=$(CDPATH= cd -P -- "$(dirname -- "$ARCHIVE")" && pwd) ||
+  codex_env_die "unable to resolve release smoke archive directory"
+ARCHIVE="$ARCHIVE_DIR/$(basename -- "$ARCHIVE")"
+
+SMOKE_TMP=$(mktemp -d \
+  "${TMPDIR:-/tmp}/codex-environment-release-smoke.XXXXXX")
+trap 'rm -rf "$SMOKE_TMP"' 0 HUP INT TERM
+
+EXPECTED_ROOT="codex-environment-$VERSION"
+ARCHIVE_LIST="$SMOKE_TMP/archive.list"
+ARCHIVE_VERBOSE_LIST="$SMOKE_TMP/archive.verbose.list"
+EXTRACT_DIR="$SMOKE_TMP/extract"
+PACKAGE_ROOT="$EXTRACT_DIR/$EXPECTED_ROOT"
+SMOKE_HOME="$SMOKE_TMP/home"
+SMOKE_CONFIG="$SMOKE_TMP/config"
+SMOKE_STATE="$SMOKE_TMP/state"
+SMOKE_DATA="$SMOKE_TMP/data"
+SMOKE_CACHE="$SMOKE_TMP/cache"
+SMOKE_RUNTIME_TMP="$SMOKE_TMP/runtime-tmp"
+SMOKE_LOG_DIR="$SMOKE_TMP/logs"
+
+tar -tzf "$ARCHIVE" >"$ARCHIVE_LIST" 2>/dev/null ||
+  codex_env_die "unable to list release smoke archive"
+[ -s "$ARCHIVE_LIST" ] || codex_env_die "release smoke archive is empty"
+grep -Fqx "$EXPECTED_ROOT/" "$ARCHIVE_LIST" ||
+  codex_env_die "release smoke archive is missing its expected package root"
+awk -v root="$EXPECTED_ROOT" '
+  {
+    path = $0
+    if (substr(path, length(path), 1) == "/") {
+      path = substr(path, 1, length(path) - 1)
+    }
+    if (path == root) {
+      next
+    }
+    prefix = root "/"
+    if (index(path, prefix) != 1) {
+      exit 1
+    }
+    rest = substr(path, length(prefix) + 1)
+    if (rest == "" || index(rest, "//") != 0) {
+      exit 1
+    }
+    count = split(rest, parts, "/")
+    for (index_part = 1; index_part <= count; index_part++) {
+      if (parts[index_part] == "" ||
+          parts[index_part] == "." ||
+          parts[index_part] == "..") {
+        exit 1
+      }
+    }
+  }
+' "$ARCHIVE_LIST" ||
+  codex_env_die "release smoke archive contains an unsafe member path"
+
+tar -tvzf "$ARCHIVE" >"$ARCHIVE_VERBOSE_LIST" 2>/dev/null ||
+  codex_env_die "unable to inspect release smoke archive member types"
+awk '
+  substr($1, 1, 1) != "d" && substr($1, 1, 1) != "-" {
+    exit 1
+  }
+' "$ARCHIVE_VERBOSE_LIST" ||
+  codex_env_die "release smoke archive contains a non-file member"
+
+mkdir -p \
+  "$EXTRACT_DIR" \
+  "$SMOKE_HOME" \
+  "$SMOKE_CONFIG" \
+  "$SMOKE_STATE" \
+  "$SMOKE_DATA" \
+  "$SMOKE_CACHE" \
+  "$SMOKE_RUNTIME_TMP" \
+  "$SMOKE_LOG_DIR"
+tar -xzf "$ARCHIVE" -C "$EXTRACT_DIR" ||
+  codex_env_die "unable to extract release smoke archive"
+
+[ -d "$PACKAGE_ROOT" ] && [ ! -L "$PACKAGE_ROOT" ] ||
+  codex_env_die "release smoke package root is not a direct directory"
+if find "$EXTRACT_DIR" -type l -print -quit | grep . >/dev/null 2>&1; then
+  codex_env_die "release smoke package contains a symbolic link"
+fi
+for required_command in \
+  scripts/codex-environment \
+  scripts/bootstrap \
+  scripts/doctor; do
+  [ -f "$PACKAGE_ROOT/$required_command" ] &&
+    [ ! -L "$PACKAGE_ROOT/$required_command" ] &&
+    [ -x "$PACKAGE_ROOT/$required_command" ] ||
+    codex_env_die \
+      "release smoke command is missing or not executable: $required_command"
+done
+
+for required_payload in \
+  docs/architecture.md \
+  docs/adr/0010-managed-section-ownership-proof-v2.md \
+  schemas/backup-manifest-v2.schema.json \
+  schemas/managed-section-ownership-v2.schema.json \
+  scripts/lib/ownership-proof.sh; do
+  [ -f "$PACKAGE_ROOT/$required_payload" ] &&
+    [ ! -L "$PACKAGE_ROOT/$required_payload" ] ||
+    codex_env_die \
+      "release smoke payload is missing or unsafe: $required_payload"
+done
+
+assert_no_persistent_writes() {
+  smoke_label=$1
+  for protected_dir in \
+    "$SMOKE_HOME" \
+    "$SMOKE_CONFIG" \
+    "$SMOKE_STATE" \
+    "$SMOKE_DATA" \
+    "$SMOKE_CACHE"; do
+    if find "$protected_dir" -mindepth 1 -print -quit |
+      grep . >/dev/null 2>&1; then
+      printf 'Unexpected isolated-state writes after %s:\n' \
+        "$smoke_label" >&2
+      find "$protected_dir" -mindepth 1 -print >&2
+      codex_env_die \
+        "release smoke command wrote persistent user configuration or state"
+    fi
+  done
+}
+
+run_smoke_command() {
+  smoke_label=$1
+  shift
+  smoke_log="$SMOKE_LOG_DIR/$smoke_label.log"
+  if ! (
+    CDPATH= cd -P -- "$PACKAGE_ROOT"
+    exec env -i \
+      HOME="$SMOKE_HOME" \
+      XDG_CONFIG_HOME="$SMOKE_CONFIG" \
+      XDG_STATE_HOME="$SMOKE_STATE" \
+      XDG_DATA_HOME="$SMOKE_DATA" \
+      XDG_CACHE_HOME="$SMOKE_CACHE" \
+      TMPDIR="$SMOKE_RUNTIME_TMP" \
+      PATH="${PATH:-/usr/bin:/bin:/usr/sbin:/sbin}" \
+      USER="${USER:-codex-environment-smoke}" \
+      LOGNAME="${LOGNAME:-codex-environment-smoke}" \
+      SHELL=/bin/sh \
+      LC_ALL=C \
+      HOMEBREW_NO_AUTO_UPDATE=1 \
+      HOMEBREW_NO_ANALYTICS=1 \
+      "$@"
+  ) >"$smoke_log" 2>&1; then
+    sed -n '1,160p' "$smoke_log" >&2
+    codex_env_die "release smoke command failed: $smoke_label"
+  fi
+  assert_no_persistent_writes "$smoke_label"
+}
+
+run_smoke_command \
+  version "$PACKAGE_ROOT/scripts/codex-environment" version
+EXPECTED_VERSION_OUTPUT="$SMOKE_TMP/expected-version"
+printf '%s\n' "$VERSION" >"$EXPECTED_VERSION_OUTPUT"
+cmp -s "$EXPECTED_VERSION_OUTPUT" "$SMOKE_LOG_DIR/version.log" ||
+  codex_env_die "release smoke version output does not match the archive version"
+
+run_smoke_command \
+  help "$PACKAGE_ROOT/scripts/codex-environment" help
+grep -Fqx 'Usage: scripts/codex-environment COMMAND [OPTIONS]' \
+  "$SMOKE_LOG_DIR/help.log" ||
+  codex_env_die "release smoke help output is missing the command usage"
+
+run_smoke_command \
+  bootstrap-dry-run "$PACKAGE_ROOT/scripts/bootstrap" --dry-run
+run_smoke_command doctor "$PACKAGE_ROOT/scripts/doctor"
+
+printf 'RELEASE-SMOKE passed version=%s\n' "$VERSION"

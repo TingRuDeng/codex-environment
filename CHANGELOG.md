@@ -5,6 +5,32 @@ public contract at 1.0.0.
 
 ## [Unreleased]
 
+## 1.6.0 - 2026-08-01
+
+### Added
+
+- Added explicit empty or byte-matching adoption for the `global-agents`
+  managed section, with strict ownership proof v2 and immutable adoption
+  history.
+- Added backup manifest v2 for ordered managed-target and ownership-proof
+  transaction members while retaining v1 backup compatibility.
+- Added isolated release-archive consumer smoke tests and candidate/archive
+  rejection for credential-like content and personal absolute paths.
+
+### Changed
+
+- Upgraded `global-agents` from detect-only to `proof-gated-write`; active
+  proof updates preserve marker-external bytes and increment proof revision.
+- Apply now writes the managed target before its proof and performs reverse
+  compensating recovery under the same lock, run and backup manifest.
+
+### Security
+
+- Invalid, drifted, unsafe or cross-field-inconsistent proofs, stale or
+  replayed plans, target/source races and scan read errors fail closed.
+- Repository and candidate release text is scanned for common credential
+  shapes and personal machine paths before packaging or acceptance.
+
 ## 1.5.0 - 2026-07-31
 
 ### Added

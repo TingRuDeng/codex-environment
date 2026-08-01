@@ -8,7 +8,7 @@ Doctor、plan、apply、rollback、update 和 migration 等本地能力仍照常
 `schemas/advisor-contract.schema.json` 定义；可复制的脱敏请求位于
 `templates/advisory-request.md`。
 
-v1.5 另提供可选的 provider-neutral 可靠性控制面，用来协调 send-once、
+自 v1.5 起另提供可选的 provider-neutral 可靠性控制面，用来协调 send-once、
 single-flight 和含糊结果恢复。它不取代适配器，也不改变本页的权限与隐私边界；
 详见 [可选顾问可靠性运行时](advisor-runtime.md)。
 

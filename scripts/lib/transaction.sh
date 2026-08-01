@@ -1,5 +1,7 @@
 #!/bin/sh
 
+. "$CODEX_ENV_SCRIPT_DIR/lib/ownership-proof.sh"
+
 codex_env_valid_digest() {
   printf '%s\n' "$1" | grep -E '^sha256:[0-9a-f]{64}$' >/dev/null 2>&1
 }
@@ -253,7 +255,7 @@ codex_env_atomic_json_write() {
   fi
 }
 
-codex_env_backup_manifest_valid() {
+codex_env_backup_manifest_valid_v1() {
   codex_env_manifest_file=$1
   codex_env_manifest_require_state=${2:-false}
   [ -f "$codex_env_manifest_file" ] || return 1
@@ -326,7 +328,7 @@ codex_env_backup_manifest_valid() {
   [ "sha256:$codex_env_manifest_actual" = "$codex_env_manifest_expected" ]
 }
 
-codex_env_restore_manifest() {
+codex_env_restore_manifest_v1() {
   codex_env_restore_manifest_file=$1
   codex_env_restore_strict=$2
   codex_env_backup_manifest_valid \
@@ -537,4 +539,440 @@ codex_env_restore_manifest() {
 
   rm -rf "$codex_env_restore_tmp"
   [ "$codex_env_restore_failed" = false ]
+}
+
+codex_env_transaction_absolute() {
+  codex_env_transaction_role=$1
+  codex_env_transaction_reference=$2
+  case "$codex_env_transaction_role" in
+    managed-target | managed-section-target)
+      codex_env_target_absolute "$codex_env_transaction_reference"
+      ;;
+    ownership-proof)
+      codex_env_ownership_proof_absolute "$codex_env_transaction_reference"
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+codex_env_transaction_assert_safe() {
+  codex_env_transaction_role=$1
+  codex_env_transaction_reference=$2
+  case "$codex_env_transaction_role" in
+    managed-target | managed-section-target)
+      codex_env_assert_safe_target "$codex_env_transaction_reference"
+      ;;
+    ownership-proof)
+      codex_env_transaction_proof=$(codex_env_ownership_proof_absolute \
+        "$codex_env_transaction_reference") || return 1
+      codex_env_transaction_proof_state=$(codex_env_ownership_proof_path_state \
+        "$codex_env_transaction_reference") || return 1
+      case "$codex_env_transaction_proof_state" in
+        absent | present)
+          ;;
+        *)
+          return 1
+          ;;
+      esac
+      codex_env_assert_safe_state_file "$codex_env_transaction_proof"
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+codex_env_transaction_install() {
+  codex_env_transaction_source=$1
+  codex_env_transaction_role=$2
+  codex_env_transaction_reference=$3
+  case "$codex_env_transaction_role" in
+    managed-target | managed-section-target)
+      codex_env_atomic_install \
+        "$codex_env_transaction_source" "$codex_env_transaction_reference"
+      ;;
+    ownership-proof)
+      codex_env_transaction_proof=$(codex_env_ownership_proof_absolute \
+        "$codex_env_transaction_reference") || return 1
+      codex_env_atomic_json_write \
+        "$codex_env_transaction_source" "$codex_env_transaction_proof"
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+codex_env_transaction_remove() {
+  codex_env_transaction_role=$1
+  codex_env_transaction_reference=$2
+  codex_env_transaction_assert_safe \
+    "$codex_env_transaction_role" "$codex_env_transaction_reference" ||
+    return 1
+  codex_env_transaction_target=$(codex_env_transaction_absolute \
+    "$codex_env_transaction_role" "$codex_env_transaction_reference") ||
+    return 1
+  rm -f "$codex_env_transaction_target"
+}
+
+codex_env_backup_manifest_valid_v2() {
+  codex_env_manifest_file=$1
+  codex_env_manifest_require_state=${2:-false}
+  [ -f "$codex_env_manifest_file" ] || return 1
+  [ ! -L "$codex_env_manifest_file" ] || return 1
+  if [ "$codex_env_manifest_require_state" = true ]; then
+    codex_env_assert_safe_state_file "$codex_env_manifest_file" || return 1
+    codex_env_manifest_root=${codex_env_manifest_file%/*}
+    [ -d "$codex_env_manifest_root" ] || return 1
+    [ ! -L "$codex_env_manifest_root" ] || return 1
+    [ -d "$codex_env_manifest_root/files" ] || return 1
+    [ ! -L "$codex_env_manifest_root/files" ] || return 1
+  fi
+  jq -e '
+    .["$schema"] == "../../../schemas/backup-manifest-v2.schema.json" and
+    .schema_version == 2 and
+    (.run_id | type == "string" and
+      test("^[0-9]{8}T[0-9]{6}Z-[0-9]+-[0-9a-f]{12}$")) and
+    (.plan_digest | type == "string" and
+      test("^sha256:[0-9a-f]{64}$")) and
+    (.manifest_digest | type == "string" and
+      test("^sha256:[0-9a-f]{64}$")) and
+    (.created_at | type == "string" and
+      test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T")) and
+    (.resources | type == "array" and length > 0) and
+    (([.resources[].id] | unique | length) == (.resources | length)) and
+    (([.resources[].reference] | unique | length) ==
+      (.resources | length)) and
+    (([.resources[].backup_file | select(. != null)] | unique | length) ==
+      ([.resources[].backup_file | select(. != null)] | length)) and
+    all(.resources[];
+      ((keys | sort) == [
+        "applied_digest", "backup_file", "id", "pre_digest",
+        "pre_exists", "pre_mode", "reference", "role",
+        "write_required"
+      ]) and
+      (.id | type == "string" and test("^[a-z0-9][a-z0-9-]*$")) and
+      (.role == "managed-target" or
+        .role == "managed-section-target" or
+        .role == "ownership-proof") and
+      (
+        if .role == "ownership-proof" then
+          (.reference | type == "string" and
+            test("^xdg:codex-environment/ownership/[a-z0-9][a-z0-9-]*\\.json$")) and
+          (.id | endswith("-proof"))
+        else
+          (.reference | type == "string" and test("^~/\\.codex/"))
+        end
+      ) and
+      (.write_required | type == "boolean") and
+      (.pre_exists | type == "boolean") and
+      (
+        if .pre_exists then
+          (.pre_digest | type == "string" and
+            test("^sha256:[0-9a-f]{64}$")) and
+          (.pre_mode | type == "string" and test("^[0-7]{3,4}$")) and
+          (.backup_file | type == "string" and
+            test("^files/[a-z0-9][a-z0-9-]*$")) and
+          .backup_file == ("files/" + .id)
+        else
+          .pre_digest == null and
+          .pre_mode == null and
+          .backup_file == null
+        end
+      ) and
+      (.applied_digest | type == "string" and
+        test("^sha256:[0-9a-f]{64}$")) and
+      (if .write_required then true
+       else .pre_exists and .pre_digest == .applied_digest end)
+    )
+  ' "$codex_env_manifest_file" >/dev/null || return 1
+
+  codex_env_manifest_tmp=$(
+    mktemp "${TMPDIR:-/tmp}/codex-environment-manifest-v2.XXXXXX"
+  ) || return 1
+  if ! jq -cS 'del(.manifest_digest)' \
+    "$codex_env_manifest_file" >"$codex_env_manifest_tmp"; then
+    rm -f "$codex_env_manifest_tmp"
+    return 1
+  fi
+  codex_env_manifest_actual=$(codex_env_sha256_file \
+    "$codex_env_manifest_tmp") || {
+    rm -f "$codex_env_manifest_tmp"
+    return 1
+  }
+  rm -f "$codex_env_manifest_tmp"
+  codex_env_manifest_expected=$(jq -r '.manifest_digest' \
+    "$codex_env_manifest_file") || return 1
+  [ "sha256:$codex_env_manifest_actual" = "$codex_env_manifest_expected" ]
+}
+
+codex_env_backup_manifest_group_valid() {
+  codex_env_group_manifest=$1
+  jq -e '
+    .resources as $resources |
+    all(
+      range(0; $resources | length) as $index |
+      $resources[$index] |
+      if .role == "managed-section-target" then
+        .id as $id |
+        any(
+          range($index + 1; $resources | length) as $proof_index |
+          $resources[$proof_index];
+          .id == ($id + "-proof") and .role == "ownership-proof"
+        )
+      elif .role == "ownership-proof" then
+        (.id | sub("-proof$"; "")) as $id |
+        .write_required == true and
+        any(
+          range(0; $index) as $target_index |
+          $resources[$target_index];
+          .id == $id and .role == "managed-section-target"
+        )
+      else
+        true
+      end
+    )
+  ' "$codex_env_group_manifest" >/dev/null
+}
+
+codex_env_backup_manifest_valid() {
+  codex_env_manifest_file=$1
+  codex_env_manifest_require_state=${2:-false}
+  [ -f "$codex_env_manifest_file" ] || return 1
+  codex_env_manifest_version=$(jq -r '.schema_version // empty' \
+    "$codex_env_manifest_file" 2>/dev/null) || return 1
+  case "$codex_env_manifest_version" in
+    1)
+      codex_env_backup_manifest_valid_v1 \
+        "$codex_env_manifest_file" "$codex_env_manifest_require_state"
+      ;;
+    2)
+      codex_env_backup_manifest_valid_v2 \
+        "$codex_env_manifest_file" "$codex_env_manifest_require_state"
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+codex_env_restore_manifest_v2() {
+  codex_env_restore_manifest_file=$1
+  codex_env_restore_strict=$2
+  codex_env_backup_manifest_valid_v2 \
+    "$codex_env_restore_manifest_file" true || return 1
+  codex_env_restore_root=${codex_env_restore_manifest_file%/*}
+  codex_env_restore_tmp=$(mktemp -d \
+    "${TMPDIR:-/tmp}/codex-environment-restore-v2.XXXXXX") || return 1
+  codex_env_restore_forward="$codex_env_restore_tmp/forward.ndjson"
+  codex_env_restore_reverse="$codex_env_restore_tmp/reverse.ndjson"
+  jq -c '.resources[]' "$codex_env_restore_manifest_file" \
+    >"$codex_env_restore_forward" || {
+    rm -rf "$codex_env_restore_tmp"
+    return 1
+  }
+  jq -c '.resources | reverse[]' "$codex_env_restore_manifest_file" \
+    >"$codex_env_restore_reverse" || {
+    rm -rf "$codex_env_restore_tmp"
+    return 1
+  }
+
+  codex_env_restore_failed=false
+  while IFS= read -r codex_env_restore_entry; do
+    codex_env_restore_role=$(printf '%s\n' "$codex_env_restore_entry" |
+      jq -r '.role')
+    codex_env_restore_reference=$(printf '%s\n' "$codex_env_restore_entry" |
+      jq -r '.reference')
+    codex_env_restore_pre_exists=$(printf '%s\n' "$codex_env_restore_entry" |
+      jq -r '.pre_exists')
+    codex_env_restore_pre_digest=$(printf '%s\n' "$codex_env_restore_entry" |
+      jq -r '.pre_digest // ""')
+    codex_env_restore_backup_file=$(printf '%s\n' "$codex_env_restore_entry" |
+      jq -r '.backup_file // ""')
+    codex_env_restore_applied_digest=$(printf '%s\n' "$codex_env_restore_entry" |
+      jq -r '.applied_digest')
+    codex_env_transaction_assert_safe \
+      "$codex_env_restore_role" "$codex_env_restore_reference" || {
+      codex_env_restore_failed=true
+      break
+    }
+    codex_env_restore_target=$(codex_env_transaction_absolute \
+      "$codex_env_restore_role" "$codex_env_restore_reference") || {
+      codex_env_restore_failed=true
+      break
+    }
+
+    if [ "$codex_env_restore_pre_exists" = true ]; then
+      codex_env_restore_backup="$codex_env_restore_root/$codex_env_restore_backup_file"
+      if [ ! -f "$codex_env_restore_backup" ] ||
+        [ -L "$codex_env_restore_backup" ] ||
+        ! codex_env_assert_safe_state_file "$codex_env_restore_backup"; then
+        codex_env_restore_failed=true
+        break
+      fi
+      codex_env_restore_backup_digest=$(codex_env_sha256_file \
+        "$codex_env_restore_backup") || {
+        codex_env_restore_failed=true
+        break
+      }
+      if [ "sha256:$codex_env_restore_backup_digest" != \
+        "$codex_env_restore_pre_digest" ]; then
+        codex_env_restore_failed=true
+        break
+      fi
+    fi
+
+    if [ "$codex_env_restore_strict" = true ]; then
+      if [ "$codex_env_restore_pre_exists" = true ]; then
+        if [ ! -f "$codex_env_restore_target" ] ||
+          [ -L "$codex_env_restore_target" ]; then
+          codex_env_restore_failed=true
+          break
+        fi
+        codex_env_restore_current=$(codex_env_sha256_file \
+          "$codex_env_restore_target") || {
+          codex_env_restore_failed=true
+          break
+        }
+        if [ "sha256:$codex_env_restore_current" != \
+          "$codex_env_restore_applied_digest" ] &&
+          [ "sha256:$codex_env_restore_current" != \
+          "$codex_env_restore_pre_digest" ]; then
+          codex_env_restore_failed=true
+          break
+        fi
+      elif [ -e "$codex_env_restore_target" ] ||
+        [ -L "$codex_env_restore_target" ]; then
+        if [ ! -f "$codex_env_restore_target" ] ||
+          [ -L "$codex_env_restore_target" ]; then
+          codex_env_restore_failed=true
+          break
+        fi
+        codex_env_restore_current=$(codex_env_sha256_file \
+          "$codex_env_restore_target") || {
+          codex_env_restore_failed=true
+          break
+        }
+        if [ "sha256:$codex_env_restore_current" != \
+          "$codex_env_restore_applied_digest" ]; then
+          codex_env_restore_failed=true
+          break
+        fi
+      fi
+    fi
+  done <"$codex_env_restore_forward"
+
+  if [ "$codex_env_restore_failed" = true ]; then
+    rm -rf "$codex_env_restore_tmp"
+    return 1
+  fi
+
+  while IFS= read -r codex_env_restore_entry; do
+    codex_env_restore_role=$(printf '%s\n' "$codex_env_restore_entry" |
+      jq -r '.role')
+    codex_env_restore_reference=$(printf '%s\n' "$codex_env_restore_entry" |
+      jq -r '.reference')
+    codex_env_restore_pre_exists=$(printf '%s\n' "$codex_env_restore_entry" |
+      jq -r '.pre_exists')
+    codex_env_restore_pre_digest=$(printf '%s\n' "$codex_env_restore_entry" |
+      jq -r '.pre_digest // ""')
+    codex_env_restore_pre_mode=$(printf '%s\n' "$codex_env_restore_entry" |
+      jq -r '.pre_mode // ""')
+    codex_env_restore_backup_file=$(printf '%s\n' "$codex_env_restore_entry" |
+      jq -r '.backup_file // ""')
+    codex_env_restore_applied_digest=$(printf '%s\n' "$codex_env_restore_entry" |
+      jq -r '.applied_digest')
+    codex_env_transaction_assert_safe \
+      "$codex_env_restore_role" "$codex_env_restore_reference" || {
+      codex_env_restore_failed=true
+      break
+    }
+    codex_env_restore_target=$(codex_env_transaction_absolute \
+      "$codex_env_restore_role" "$codex_env_restore_reference") || {
+      codex_env_restore_failed=true
+      break
+    }
+    if [ "$codex_env_restore_pre_exists" = true ]; then
+      codex_env_restore_current=$(codex_env_sha256_file \
+        "$codex_env_restore_target") || {
+        codex_env_restore_failed=true
+        break
+      }
+      codex_env_restore_current_mode=$(codex_env_file_mode \
+        "$codex_env_restore_target") || {
+        codex_env_restore_failed=true
+        break
+      }
+      if [ "sha256:$codex_env_restore_current" = \
+        "$codex_env_restore_pre_digest" ] &&
+        [ "$codex_env_restore_current_mode" = "$codex_env_restore_pre_mode" ]; then
+        continue
+      fi
+      if [ "$codex_env_restore_strict" = true ] &&
+        [ "sha256:$codex_env_restore_current" != \
+          "$codex_env_restore_applied_digest" ] &&
+        [ "sha256:$codex_env_restore_current" != \
+          "$codex_env_restore_pre_digest" ]; then
+        codex_env_restore_failed=true
+        break
+      fi
+      codex_env_restore_backup="$codex_env_restore_root/$codex_env_restore_backup_file"
+      if ! codex_env_transaction_install "$codex_env_restore_backup" \
+        "$codex_env_restore_role" "$codex_env_restore_reference"; then
+        codex_env_restore_failed=true
+        break
+      fi
+      if ! chmod "$codex_env_restore_pre_mode" "$codex_env_restore_target"; then
+        codex_env_restore_failed=true
+        break
+      fi
+    else
+      if [ ! -e "$codex_env_restore_target" ] &&
+        [ ! -L "$codex_env_restore_target" ]; then
+        continue
+      fi
+      if [ "$codex_env_restore_strict" = true ]; then
+        codex_env_restore_current=$(codex_env_sha256_file \
+          "$codex_env_restore_target") || {
+          codex_env_restore_failed=true
+          break
+        }
+        if [ "sha256:$codex_env_restore_current" != \
+          "$codex_env_restore_applied_digest" ]; then
+          codex_env_restore_failed=true
+          break
+        fi
+      fi
+      codex_env_transaction_remove \
+        "$codex_env_restore_role" "$codex_env_restore_reference" || {
+        codex_env_restore_failed=true
+        break
+      }
+    fi
+  done <"$codex_env_restore_reverse"
+
+  rm -rf "$codex_env_restore_tmp"
+  [ "$codex_env_restore_failed" = false ]
+}
+
+codex_env_restore_manifest() {
+  codex_env_restore_manifest_file=$1
+  codex_env_restore_strict=$2
+  codex_env_restore_version=$(jq -r '.schema_version // empty' \
+    "$codex_env_restore_manifest_file" 2>/dev/null) || return 1
+  case "$codex_env_restore_version" in
+    1)
+      codex_env_restore_manifest_v1 \
+        "$codex_env_restore_manifest_file" "$codex_env_restore_strict"
+      ;;
+    2)
+      codex_env_restore_manifest_v2 \
+        "$codex_env_restore_manifest_file" "$codex_env_restore_strict"
+      ;;
+    *)
+      return 1
+      ;;
+  esac
 }

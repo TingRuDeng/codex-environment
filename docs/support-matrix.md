@@ -2,7 +2,7 @@
 
 ## 平台
 
-| 能力 | v1.5 支持状态 |
+| 能力 | v1.6 支持状态 |
 |---|---|
 | macOS arm64 | 支持 |
 | macOS x86_64 | 支持 |
@@ -21,19 +21,20 @@
 | `advisor-runtime` mutation | 是，仅 XDG 哈希账本 | `jq`；不发送 provider 请求或控制浏览器 |
 | `update --check` | 否 | `jq`；候选必须是显式本地目录 |
 | `migrate --check` | 否 | `jq` |
-| `apply` | 是，仅 selected `managed` target 与 XDG state | `jq`；chezmoi 依赖按所选 materializer 决定 |
-| `rollback` | 是，仅对应 run 的 managed target、符合历史降级例外的 imported target 与 XDG state | `jq` |
+| `apply` | 是，仅 selected `managed` target、proof-gated merged 区段与 XDG state | `jq`；chezmoi 依赖按所选 materializer 决定 |
+| `rollback` | 是，仅对应 run 的 managed target、managed-section target、ownership proof、符合历史降级例外的 imported target 与 XDG state | `jq` |
 | `bootstrap --dry-run` | 否 | jq 缺失时仅提供部分诊断 |
 
 Homebrew 只用于声明和检查工具集合；核心命令不会自动安装、升级或删除 Homebrew 软件。
 
-v1.5 的 `default-agent` 是默认关闭的 `managed + raw-copy` 目标。安全固定 XDG
+v1.6 的 `default-agent` 是默认关闭的 `managed + raw-copy` 目标。安全固定 XDG
 用户源、个人 profile、既有文件 adopt 和精确 plan digest 必须同时满足；v1.0
 历史 run 仍可在摘要、路径和未漂移检查全部通过时撤销。
 
-v1.5 的 `global-agents` 托管区段能力仅提供 exact-line marker 检测。
-缺失、无标记、非法标记和有效标记均不产生写权限，不改变上表的 v1.5 发布支持
-边界。
+v1.6 的 `global-agents` 使用 exact-line marker 和 ownership proof v2。首次认领
+只接受空区段或逐字节等于 desired 的区段，并要求显式 adopt 与精确 plan digest；
+后续写入要求 active proof 与当前区段 baseline 一致。proof 缺失但未认领、损坏、
+漂移、不安全以及 marker 非法时均不产生写权限。
 
 ## Codex 与在线服务
 
@@ -54,7 +55,9 @@ v1.x 内保持兼容的公共面：
 
 - ownership：`managed`、`merged`、`imported`、`ignored`；
 - condition：`Ready`、`Drifted`、`Conflict`、`Missing`、`Blocked`；
-- plan、profile、environment、inventory、Skill provenance、run state 和 backup manifest schema v1；
+- plan、profile、environment、inventory、Skill provenance 和 run state schema v1；
+- backup manifest schema v1 继续可读，v2 表达有序 managed-section target/proof 事务；
+- managed-section ownership proof schema v1 继续分发，v2 用于新认领与更新；
 - plan 中可选的逻辑 source evidence；不含源内容和绝对路径；
 - optional research contract schema v1 及其 `advisory-only` 权限边界；
 - optional advisor contract schema v1、精确项目标题绑定及其 `advisory-only` 权限边界；

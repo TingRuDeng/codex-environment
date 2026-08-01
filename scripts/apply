@@ -4,6 +4,7 @@ set -eu
 CODEX_ENV_SCRIPT_DIR=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd)
 export CODEX_ENV_SCRIPT_DIR
 . "$CODEX_ENV_SCRIPT_DIR/lib/common.sh"
+. "$CODEX_ENV_SCRIPT_DIR/lib/managed-section.sh"
 . "$CODEX_ENV_SCRIPT_DIR/lib/transaction.sh"
 
 ROOT=$(codex_env_repo_root)
@@ -49,6 +50,7 @@ PLAN_CANONICAL="$APPLY_TMP/plan-canonical.json"
 FRESH_PLAN="$APPLY_TMP/fresh-plan.json"
 ADOPT_IDS_FILE="$APPLY_TMP/adopt-ids"
 RESOURCE_ROWS="$APPLY_TMP/resources.tsv"
+TRANSACTION_ROWS="$APPLY_TMP/transaction-resources.tsv"
 BACKUP_ROWS="$APPLY_TMP/backup-resources.ndjson"
 BACKUP_BASE="$APPLY_TMP/backup-base.json"
 BACKUP_FINAL="$APPLY_TMP/backup-manifest.json"
@@ -56,6 +58,7 @@ APPLIED_IDS="$APPLY_TMP/applied-ids"
 : >"$ADOPT_IDS_FILE"
 : >"$BACKUP_ROWS"
 : >"$APPLIED_IDS"
+: >"$TRANSACTION_ROWS"
 
 LOCK_HELD=false
 RUN_STATE_READY=false
@@ -203,9 +206,6 @@ jq -e \
     all(.resources[];
       if .write_allowed then
         .kind == "portable-policy" and
-        .ownership == "managed" and
-        (.action == "create" or .action == "adopt") and
-        (.condition == "Missing" or .condition == "Drifted") and
         (.desired_digest | type == "string" and
           test("^sha256:[0-9a-f]{64}$")) and
         (.source | type == "object") and
@@ -215,6 +215,52 @@ jq -e \
         (.source.digest | type == "string" and
           test("^sha256:[0-9a-f]{64}$")) and
         (
+          if .ownership == "managed" then
+            (.action == "create" or .action == "adopt") and
+            (.condition == "Missing" or .condition == "Drifted") and
+            (
+              if .source.materializer == "raw-copy" then
+                (.source.reference |
+                  test("^xdg-config:codex-environment/sources/[A-Za-z0-9][A-Za-z0-9._-]*$")) and
+                .source.digest == .desired_digest and
+                (.source.size | type == "number" and . >= 0) and
+                (.source.mode == "400" or .source.mode == "600" or
+                  .source.mode == "0400" or .source.mode == "0600")
+              else
+                (.source.reference | test("^repo:chezmoi/[A-Za-z0-9._/-]+$"))
+              end
+            )
+          elif .ownership == "merged" then
+            .action == "merge" and
+            .condition == "Drifted" and
+            .source.materializer == "chezmoi" and
+            (.source.reference | test("^repo:chezmoi/[A-Za-z0-9._/-]+$")) and
+            .merge_evidence.driver == "managed-section-v1" and
+            .merge_evidence.mode == "proof-gated-write" and
+            .merge_evidence.marker_state == "valid" and
+            .merge_evidence.ownership_scope == "marker-bounded-region" and
+            .desired_digest == .merge_evidence.rendered_target_digest and
+            (
+              if .merge_evidence.proof.state == "absent" then
+                .merge_evidence.adoption.requested == true and
+                .merge_evidence.adoption.eligible == true and
+                (.merge_evidence.adoption.basis == "empty-region" or
+                  .merge_evidence.adoption.basis == "matching-region") and
+                .merge_evidence.proof.digest == null
+              else
+                .merge_evidence.proof.state == "valid" and
+                .merge_evidence.adoption.requested == false and
+                .merge_evidence.adoption.eligible == false and
+                .merge_evidence.adoption.basis == "existing-proof" and
+                (.merge_evidence.proof.digest | type == "string" and
+                  test("^sha256:[0-9a-f]{64}$"))
+              end
+            )
+          else
+            false
+          end
+        ) and
+        (
           if .source.materializer == "raw-copy" then
             (.source.reference |
               test("^xdg-config:codex-environment/sources/[A-Za-z0-9][A-Za-z0-9._-]*$")) and
@@ -222,9 +268,7 @@ jq -e \
             (.source.size | type == "number" and . >= 0) and
             (.source.mode == "400" or .source.mode == "600" or
               .source.mode == "0400" or .source.mode == "0600")
-          else
-            (.source.reference | test("^repo:chezmoi/[A-Za-z0-9._/-]+$"))
-          end
+          else true end
         )
       else
         (.action == "none" or .action == "observe")
@@ -298,7 +342,11 @@ RUN_STATE_READY=true
 
 jq -r '
   .resources[] |
-  select(.write_allowed == true and .action == "adopt") |
+  select(
+    (.write_allowed == true and .action == "adopt") or
+    (.write_allowed == true and
+      .merge_evidence.adoption.requested == true)
+  ) |
   .id
 ' "$PLAN_FILE" >"$ADOPT_IDS_FILE" ||
   codex_env_die "unable to read adoption decisions"
@@ -322,6 +370,7 @@ jq -r '
   [
     .id,
     .path,
+    .ownership,
     .action,
     .desired_digest,
     (.observed.exists | tostring),
@@ -330,15 +379,33 @@ jq -r '
     .source.materializer,
     (.source.digest // "-"),
     (if .source.size == null then "-" else (.source.size | tostring) end),
-    (.source.mode // "-")
+    (.source.mode // "-"),
+    (.merge_evidence.driver // "-"),
+    (.merge_evidence.mode // "-"),
+    (.merge_evidence.marker_id // "-"),
+    (.merge_evidence.ownership_scope // "-"),
+    (.merge_evidence.proof.reference // "-"),
+    (.merge_evidence.proof.state // "-"),
+    (.merge_evidence.proof.digest // "-"),
+    (.merge_evidence.observed_region_digest // "-"),
+    (.merge_evidence.desired_region_digest // "-"),
+    ((.merge_evidence.adoption.requested // false) | tostring),
+    (.merge_evidence.adoption.basis // "-")
   ] |
   @tsv
 ' "$FRESH_PLAN" >"$RESOURCE_ROWS" ||
   codex_env_die "unable to enumerate writable resources"
 
+if jq -e 'any(.resources[]; .write_allowed and .ownership == "merged")' \
+  "$FRESH_PLAN" >/dev/null; then
+  codex_env_prepare_state_subdir ownership ||
+    codex_env_die "unable to prepare secure ownership proof directory"
+fi
+
 while IFS='	' read -r \
   resource_id \
   resource_path \
+  resource_ownership \
   resource_action \
   desired_digest \
   observed_exists \
@@ -347,17 +414,34 @@ while IFS='	' read -r \
   materializer \
   source_digest \
   source_size \
-  source_mode; do
+  source_mode \
+  merge_driver \
+  merge_mode \
+  merge_marker_id \
+  merge_ownership_scope \
+  proof_reference \
+  proof_state \
+  proof_digest \
+  observed_region_digest \
+  desired_region_digest \
+  adoption_requested \
+  adoption_basis; do
   jq -e \
     --arg id "$resource_id" \
     --arg path "$resource_path" \
+    --arg ownership "$resource_ownership" \
     --arg source_reference "$source_reference" \
-    --arg materializer "$materializer" '
+    --arg materializer "$materializer" \
+    --arg merge_driver "$merge_driver" \
+    --arg merge_mode "$merge_mode" \
+    --arg merge_marker_id "$merge_marker_id" \
+    --arg merge_ownership_scope "$merge_ownership_scope" \
+    --arg proof_reference "$proof_reference" '
       any(
         .portable_policy.targets[];
         .id == $id and
         .path == $path and
-        .ownership == "managed" and
+        .ownership == $ownership and
         .materializer == $materializer and
         (
           if .materializer == "chezmoi" then
@@ -365,122 +449,392 @@ while IFS='	' read -r \
           else
             $source_reference == .source
           end
+        ) and
+        (
+          if .ownership == "merged" then
+            .merge.driver == $merge_driver and
+            .merge.mode == $merge_mode and
+            .merge.marker_id == $merge_marker_id and
+            .merge.ownership_scope == $merge_ownership_scope and
+            .merge.proof_reference == $proof_reference and
+            .merge.proof_schema ==
+              "schemas/managed-section-ownership-v2.schema.json"
+          else
+            .merge? == null
+          end
         )
       )
     ' "$ROOT/manifests/environment.json" >/dev/null ||
-    codex_env_die "writable resource is not an exact managed manifest target"
+    codex_env_die "writable resource is not an exact manifest target"
   codex_env_assert_safe_target "$resource_path" ||
-    codex_env_die "unsafe managed target denied"
+    codex_env_die "unsafe writable target denied"
   resource_target=$(codex_env_target_absolute "$resource_path") ||
-    codex_env_die "invalid managed target path"
-  materialized_file="$APPLY_TMP/materialized-$resource_id"
-  case "$materializer" in
-    chezmoi)
+    codex_env_die "invalid writable target path"
+
+  case "$resource_ownership" in
+    managed)
+      materialized_file="$APPLY_TMP/materialized-$resource_id"
+      case "$materializer" in
+        chezmoi)
+          codex_env_render_target \
+            "$ROOT/chezmoi" "$PROFILE_NAME" "$resource_target" \
+            "$materialized_file" ||
+            codex_env_die "unable to render managed target"
+          ;;
+        raw-copy)
+          [ "$source_digest" = "$desired_digest" ] ||
+            codex_env_die "raw-copy source digest differs from desired digest"
+          codex_env_assert_safe_source "$source_reference" ||
+            codex_env_die "raw-copy source became missing or unsafe"
+          source_file=$(codex_env_source_absolute "$source_reference") ||
+            codex_env_die "raw-copy source reference is invalid"
+          current_source_size=$(codex_env_file_size "$source_file") ||
+            codex_env_die "unable to size raw-copy source"
+          current_source_mode=$(codex_env_file_mode "$source_file") ||
+            codex_env_die "unable to inspect raw-copy source mode"
+          [ "$current_source_size" = "$source_size" ] &&
+            [ "$current_source_mode" = "$source_mode" ] ||
+            codex_env_die "raw-copy source metadata differs from the approved plan"
+          cp "$source_file" "$materialized_file" ||
+            codex_env_die "unable to snapshot raw-copy source"
+          chmod 600 "$materialized_file" ||
+            codex_env_die "unable to secure raw-copy source snapshot"
+          codex_env_assert_safe_source "$source_reference" ||
+            codex_env_die "raw-copy source became unsafe while snapshotting"
+          current_source_digest=$(codex_env_sha256_file "$source_file") ||
+            codex_env_die "unable to recheck raw-copy source"
+          [ "sha256:$current_source_digest" = "$source_digest" ] ||
+            codex_env_die "raw-copy source changed while snapshotting"
+          ;;
+        *)
+          codex_env_die "unsupported managed materializer"
+          ;;
+      esac
+      materialized_digest=$(codex_env_sha256_file "$materialized_file") ||
+        codex_env_die "unable to digest materialized target"
+      [ "sha256:$materialized_digest" = "$desired_digest" ] ||
+        codex_env_die "materialized target differs from the approved plan"
+      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        "$resource_id" managed-target "$resource_path" true \
+        "$observed_exists" "$observed_digest" "$materialized_file" \
+        "$desired_digest" >>"$TRANSACTION_ROWS" ||
+        codex_env_die "unable to record managed transaction member"
+      ;;
+    merged)
+      [ "$materializer" = chezmoi ] ||
+        codex_env_die "managed-section target requires chezmoi"
+      [ "$observed_exists" = true ] && [ "$observed_digest" != - ] ||
+        codex_env_die "managed-section target observation is incomplete"
+      [ -f "$resource_target" ] && [ ! -L "$resource_target" ] ||
+        codex_env_die "managed-section target changed before materialization"
+      current_target_digest=$(codex_env_sha256_file "$resource_target") ||
+        codex_env_die "unable to digest managed-section target"
+      [ "sha256:$current_target_digest" = "$observed_digest" ] ||
+        codex_env_die "managed-section target changed before materialization"
+
+      desired_region_file="$APPLY_TMP/desired-region-$resource_id"
+      observed_region_file="$APPLY_TMP/observed-region-$resource_id"
+      materialized_file="$APPLY_TMP/materialized-$resource_id"
+      : >"$desired_region_file"
+      : >"$observed_region_file"
+      : >"$materialized_file"
       codex_env_render_target \
         "$ROOT/chezmoi" "$PROFILE_NAME" "$resource_target" \
-        "$materialized_file" ||
-        codex_env_die "unable to render managed target"
-      ;;
-    raw-copy)
-      [ "$source_digest" = "$desired_digest" ] ||
-        codex_env_die "raw-copy source digest differs from desired digest"
-      codex_env_assert_safe_source "$source_reference" ||
-        codex_env_die "raw-copy source became missing or unsafe"
-      source_file=$(codex_env_source_absolute "$source_reference") ||
-        codex_env_die "raw-copy source reference is invalid"
-      current_source_size=$(codex_env_file_size "$source_file") ||
-        codex_env_die "unable to size raw-copy source"
-      current_source_mode=$(codex_env_file_mode "$source_file") ||
-        codex_env_die "unable to inspect raw-copy source mode"
-      [ "$current_source_size" = "$source_size" ] &&
-        [ "$current_source_mode" = "$source_mode" ] ||
-        codex_env_die "raw-copy source metadata differs from the approved plan"
-      cp "$source_file" "$materialized_file" ||
-        codex_env_die "unable to snapshot raw-copy source"
-      chmod 600 "$materialized_file" ||
-        codex_env_die "unable to secure raw-copy source snapshot"
-      codex_env_assert_safe_source "$source_reference" ||
-        codex_env_die "raw-copy source became unsafe while snapshotting"
-      current_source_digest=$(codex_env_sha256_file "$source_file") ||
-        codex_env_die "unable to recheck raw-copy source"
+        "$desired_region_file" ||
+        codex_env_die "unable to render desired managed section"
+      source_repo_relative=${source_reference#repo:chezmoi/}
+      [ "$source_repo_relative" != "$source_reference" ] ||
+        codex_env_die "managed-section source reference is invalid"
+      current_source_digest=$(codex_env_sha256_file \
+        "$ROOT/chezmoi/$source_repo_relative") ||
+        codex_env_die "unable to recheck managed-section source"
       [ "sha256:$current_source_digest" = "$source_digest" ] ||
-        codex_env_die "raw-copy source changed while snapshotting"
+        codex_env_die "managed-section source changed while materializing"
+      codex_env_managed_section_extract \
+        "$resource_target" "$merge_marker_id" "$observed_region_file" ||
+        codex_env_die "unable to extract managed-section target"
+      codex_env_managed_section_render \
+        "$resource_target" "$merge_marker_id" "$desired_region_file" \
+        "$materialized_file" ||
+        codex_env_die "unable to materialize managed-section target"
+      current_target_digest=$(codex_env_sha256_file "$resource_target") ||
+        codex_env_die "unable to recheck managed-section target"
+      [ "sha256:$current_target_digest" = "$observed_digest" ] ||
+        codex_env_die "managed-section target changed while materializing"
+      actual_observed_region_digest=$(codex_env_sha256_file \
+        "$observed_region_file") ||
+        codex_env_die "unable to digest observed managed section"
+      [ "sha256:$actual_observed_region_digest" = \
+        "$observed_region_digest" ] ||
+        codex_env_die "observed managed section differs from the approved plan"
+      actual_desired_region_digest=$(codex_env_sha256_file \
+        "$desired_region_file") ||
+        codex_env_die "unable to digest desired managed section"
+      [ "sha256:$actual_desired_region_digest" = \
+        "$desired_region_digest" ] ||
+        codex_env_die "desired managed section differs from the approved plan"
+      materialized_digest=$(codex_env_sha256_file "$materialized_file") ||
+        codex_env_die "unable to digest materialized managed-section target"
+      [ "sha256:$materialized_digest" = "$desired_digest" ] ||
+        codex_env_die "materialized managed-section target differs from the approved plan"
+
+      proof_file=$(codex_env_ownership_proof_absolute "$proof_reference") ||
+        codex_env_die "managed-section proof reference is invalid"
+      proof_materialized="$APPLY_TMP/materialized-$resource_id-proof"
+      proof_now=$(timestamp)
+      case "$proof_state" in
+        absent)
+          [ "$(codex_env_ownership_proof_path_state "$proof_reference")" = \
+            absent ] ||
+            codex_env_die "ownership proof appeared before materialization"
+          [ "$adoption_requested" = true ] ||
+            codex_env_die "first ownership proof requires explicit adoption"
+          case "$adoption_basis" in
+            empty-region)
+              [ "$observed_region_digest" = \
+                sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 ] ||
+                codex_env_die "empty adoption evidence is inconsistent"
+              adoption_json=$(jq -cn \
+                --arg observed_region_digest "$observed_region_digest" \
+                --arg desired_region_digest "$desired_region_digest" \
+                --arg plan_digest "$PLAN_DIGEST" \
+                --arg approved_at "$proof_now" '
+                  {
+                    basis: "empty-region",
+                    observed_region_digest: $observed_region_digest,
+                    desired_region_digest: $desired_region_digest,
+                    authorization: {
+                      kind: "explicit-adoption-plan",
+                      approved_plan_digest: $plan_digest,
+                      approved_at: $approved_at
+                    }
+                  }
+                ') || codex_env_die "unable to construct empty adoption proof"
+              ;;
+            matching-region)
+              [ "$observed_region_digest" = "$desired_region_digest" ] ||
+                codex_env_die "matching adoption evidence is inconsistent"
+              adoption_json=$(jq -cn \
+                --arg matching_region_digest "$desired_region_digest" \
+                --arg plan_digest "$PLAN_DIGEST" \
+                --arg approved_at "$proof_now" '
+                  {
+                    basis: "matching-region",
+                    matching_region_digest: $matching_region_digest,
+                    authorization: {
+                      kind: "explicit-adoption-plan",
+                      approved_plan_digest: $plan_digest,
+                      approved_at: $approved_at
+                    }
+                  }
+                ') || codex_env_die "unable to construct matching adoption proof"
+              ;;
+            *)
+              codex_env_die "first adoption basis is not eligible"
+              ;;
+          esac
+          jq -n \
+            --arg resource_id "$resource_id" \
+            --arg target "$resource_path" \
+            --arg driver "$merge_driver" \
+            --arg marker_id "$merge_marker_id" \
+            --arg ownership_scope "$merge_ownership_scope" \
+            --argjson adoption "$adoption_json" \
+            --arg managed_region_digest "$desired_region_digest" \
+            --arg source_digest "$source_digest" \
+            --arg version "$VERSION" \
+            --arg now "$proof_now" '
+              {
+                "$schema": "urn:codex-environment:schema:managed-section-ownership:2",
+                schema_version: 2,
+                status: "active",
+                resource_id: $resource_id,
+                target: $target,
+                driver: $driver,
+                marker_id: $marker_id,
+                ownership_scope: $ownership_scope,
+                adoption: $adoption,
+                revision: 0,
+                managed_region_digest: $managed_region_digest,
+                source_digest: $source_digest,
+                created_by_version: $version,
+                updated_by_version: $version,
+                created_at: $now,
+                updated_at: $now
+              }
+            ' >"$proof_materialized" ||
+            codex_env_die "unable to materialize first ownership proof"
+          proof_pre_exists=false
+          proof_pre_digest=-
+          ;;
+        valid)
+          [ "$(codex_env_ownership_proof_path_state "$proof_reference")" = \
+            present ] ||
+            codex_env_die "ownership proof changed before materialization"
+          proof_snapshot="$APPLY_TMP/observed-$resource_id-proof"
+          cp "$proof_file" "$proof_snapshot" ||
+            codex_env_die "unable to snapshot ownership proof"
+          chmod 600 "$proof_snapshot" ||
+            codex_env_die "unable to secure ownership proof snapshot"
+          [ "$(codex_env_ownership_proof_path_state "$proof_reference")" = \
+            present ] ||
+            codex_env_die "ownership proof path changed while snapshotting"
+          snapshot_proof_digest=$(codex_env_sha256_file "$proof_snapshot") ||
+            codex_env_die "unable to digest ownership proof snapshot"
+          [ "sha256:$snapshot_proof_digest" = "$proof_digest" ] ||
+            codex_env_die "ownership proof snapshot differs from the approved plan"
+          codex_env_ownership_proof_valid \
+            "$proof_snapshot" "$resource_id" "$resource_path" \
+            "$merge_driver" "$merge_marker_id" \
+            "$merge_ownership_scope" ||
+            codex_env_die "ownership proof snapshot is invalid"
+          current_proof_digest=$(codex_env_sha256_file "$proof_file") ||
+            codex_env_die "unable to recheck ownership proof after snapshot"
+          [ "sha256:$current_proof_digest" = "$proof_digest" ] ||
+            codex_env_die "ownership proof changed while snapshotting"
+          [ "$(jq -r '.managed_region_digest' "$proof_snapshot")" = \
+            "$observed_region_digest" ] ||
+            codex_env_die "managed section no longer matches ownership proof"
+          jq \
+            --arg managed_region_digest "$desired_region_digest" \
+            --arg source_digest "$source_digest" \
+            --arg version "$VERSION" \
+            --arg updated_at "$proof_now" '
+              .revision += 1 |
+              .managed_region_digest = $managed_region_digest |
+              .source_digest = $source_digest |
+              .updated_by_version = $version |
+              .updated_at = $updated_at
+            ' "$proof_snapshot" >"$proof_materialized" ||
+            codex_env_die "unable to materialize updated ownership proof"
+          proof_pre_exists=true
+          proof_pre_digest=$proof_digest
+          ;;
+        *)
+          codex_env_die "approved plan contains a non-writable proof state"
+          ;;
+      esac
+      codex_env_ownership_proof_valid \
+        "$proof_materialized" "$resource_id" "$resource_path" \
+        "$merge_driver" "$merge_marker_id" "$merge_ownership_scope" ||
+        codex_env_die "materialized ownership proof is invalid"
+      [ "$(jq -r '.managed_region_digest' "$proof_materialized")" = \
+        "$desired_region_digest" ] &&
+        [ "$(jq -r '.source_digest' "$proof_materialized")" = \
+        "$source_digest" ] ||
+        codex_env_die "materialized ownership proof digests are inconsistent"
+      proof_applied_digest_value=$(codex_env_sha256_file \
+        "$proof_materialized") ||
+        codex_env_die "unable to digest materialized ownership proof"
+      proof_applied_digest="sha256:$proof_applied_digest_value"
+
+      target_write_required=true
+      if [ "$observed_digest" = "$desired_digest" ]; then
+        target_write_required=false
+      fi
+      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        "$resource_id" managed-section-target "$resource_path" \
+        "$target_write_required" true "$observed_digest" \
+        "$materialized_file" "$desired_digest" >>"$TRANSACTION_ROWS" ||
+        codex_env_die "unable to record managed-section target member"
+      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        "$resource_id-proof" ownership-proof "$proof_reference" true \
+        "$proof_pre_exists" "$proof_pre_digest" "$proof_materialized" \
+        "$proof_applied_digest" >>"$TRANSACTION_ROWS" ||
+        codex_env_die "unable to record ownership proof member"
       ;;
     *)
-      codex_env_die "unsupported managed materializer"
+      codex_env_die "unsupported writable ownership mode"
       ;;
   esac
-  materialized_digest=$(
-    codex_env_sha256_file "$materialized_file"
-  ) || codex_env_die "unable to digest materialized target"
-  [ "sha256:$materialized_digest" = "$desired_digest" ] ||
-    codex_env_die "materialized target differs from the approved plan"
+done <"$RESOURCE_ROWS"
 
+while IFS='	' read -r \
+  member_id \
+  member_role \
+  member_reference \
+  write_required \
+  observed_exists \
+  observed_digest \
+  materialized_file \
+  applied_digest; do
+  codex_env_transaction_assert_safe "$member_role" "$member_reference" ||
+    codex_env_die "transaction member path is unsafe before backup"
+  member_target=$(codex_env_transaction_absolute \
+    "$member_role" "$member_reference") ||
+    codex_env_die "transaction member reference is invalid"
   pre_digest_json=null
   pre_mode_json=null
   backup_file_json=null
   if [ "$observed_exists" = true ]; then
-    [ -f "$resource_target" ] && [ ! -L "$resource_target" ] ||
-      codex_env_die "managed target changed before backup"
-    current_digest=$(
-      codex_env_sha256_file "$resource_target"
-    ) || codex_env_die "unable to digest managed target"
+    [ -f "$member_target" ] && [ ! -L "$member_target" ] ||
+      codex_env_die "transaction member changed before backup"
+    current_digest=$(codex_env_sha256_file "$member_target") ||
+      codex_env_die "unable to digest transaction member"
     [ "sha256:$current_digest" = "$observed_digest" ] ||
-      codex_env_die "managed target changed before backup"
-    pre_mode=$(codex_env_file_mode "$resource_target") ||
-      codex_env_die "unable to read managed target mode"
-    backup_relative="files/$resource_id"
+      codex_env_die "transaction member changed before backup"
+    pre_mode=$(codex_env_file_mode "$member_target") ||
+      codex_env_die "unable to read transaction member mode"
+    backup_relative="files/$member_id"
     backup_target="$BACKUP_DIR/$backup_relative"
     [ ! -e "$backup_target" ] && [ ! -L "$backup_target" ] ||
-      codex_env_die "backup target already exists"
-    cp "$resource_target" "$backup_target" ||
-      codex_env_die "unable to back up managed target"
+      codex_env_die "backup member already exists"
+    cp "$member_target" "$backup_target" ||
+      codex_env_die "unable to back up transaction member"
     chmod 600 "$backup_target" ||
-      codex_env_die "unable to secure managed target backup"
-    backup_digest=$(
-      codex_env_sha256_file "$backup_target"
-    ) || codex_env_die "unable to verify managed target backup"
+      codex_env_die "unable to secure transaction member backup"
+    backup_digest=$(codex_env_sha256_file "$backup_target") ||
+      codex_env_die "unable to verify transaction member backup"
     [ "$backup_digest" = "$current_digest" ] ||
-      codex_env_die "managed target backup verification failed"
+      codex_env_die "transaction member backup verification failed"
     pre_digest_json="sha256:$current_digest"
     pre_mode_json=$pre_mode
     backup_file_json=$backup_relative
   else
-    if [ -e "$resource_target" ] || [ -L "$resource_target" ]; then
-      codex_env_die "managed target appeared before backup"
+    if [ -e "$member_target" ] || [ -L "$member_target" ]; then
+      codex_env_die "transaction member appeared before backup"
     fi
+  fi
+  if [ "$write_required" = false ]; then
+    [ "$observed_exists" = true ] &&
+      [ "$observed_digest" = "$applied_digest" ] ||
+      codex_env_die "non-writing transaction member is not already desired"
   fi
 
   jq -n \
-    --arg id "$resource_id" \
-    --arg path "$resource_path" \
+    --arg id "$member_id" \
+    --arg role "$member_role" \
+    --arg reference "$member_reference" \
+    --argjson write_required "$write_required" \
     --argjson pre_exists "$observed_exists" \
     --arg pre_digest "$pre_digest_json" \
     --arg pre_mode "$pre_mode_json" \
     --arg backup_file "$backup_file_json" \
-    --arg applied_digest "$desired_digest" \
-    '{
-      id: $id,
-      path: $path,
-      ownership: "managed",
-      pre_exists: $pre_exists,
-      pre_digest: (if $pre_digest == "null" then null else $pre_digest end),
-      pre_mode: (if $pre_mode == "null" then null else $pre_mode end),
-      backup_file: (if $backup_file == "null" then null else $backup_file end),
-      applied_digest: $applied_digest
-    }' >>"$BACKUP_ROWS" ||
-    codex_env_die "unable to construct backup manifest"
-done <"$RESOURCE_ROWS"
+    --arg applied_digest "$applied_digest" '
+      {
+        id: $id,
+        role: $role,
+        reference: $reference,
+        write_required: $write_required,
+        pre_exists: $pre_exists,
+        pre_digest: (if $pre_digest == "null" then null else $pre_digest end),
+        pre_mode: (if $pre_mode == "null" then null else $pre_mode end),
+        backup_file: (if $backup_file == "null" then null else $backup_file end),
+        applied_digest: $applied_digest
+      }
+    ' >>"$BACKUP_ROWS" ||
+    codex_env_die "unable to construct backup manifest member"
+done <"$TRANSACTION_ROWS"
 
 jq -n \
-  --arg schema "../../../schemas/backup-manifest.schema.json" \
+  --arg schema "../../../schemas/backup-manifest-v2.schema.json" \
   --arg run_id "$RUN_ID" \
   --arg plan_digest "$PLAN_DIGEST" \
   --arg created_at "$(timestamp)" \
   --slurpfile resources "$BACKUP_ROWS" \
   '{
     "$schema": $schema,
-    schema_version: 1,
+    schema_version: 2,
     run_id: $run_id,
     plan_digest: $plan_digest,
     created_at: $created_at,
@@ -491,6 +845,8 @@ add_manifest_digest "$BACKUP_BASE" "$BACKUP_FINAL" ||
   codex_env_die "unable to bind backup manifest digest"
 codex_env_backup_manifest_valid "$BACKUP_FINAL" ||
   codex_env_die "backup manifest failed semantic validation"
+codex_env_backup_manifest_group_valid "$BACKUP_FINAL" ||
+  codex_env_die "backup manifest transaction groups are invalid"
 codex_env_atomic_json_write "$BACKUP_FINAL" "$BACKUP_MANIFEST" ||
   codex_env_die "unable to persist backup manifest before write"
 BACKUP_MANIFEST_READY=true
@@ -498,38 +854,76 @@ write_run_state backed_up "" ||
   codex_env_die "unable to record backed-up run state"
 
 while IFS='	' read -r \
-  resource_id \
-  resource_path \
-  resource_action \
-  desired_digest \
+  member_id \
+  member_role \
+  member_reference \
+  write_required \
   observed_exists \
   observed_digest \
-  source_reference \
-  materializer \
-  source_digest \
-  source_size \
-  source_mode; do
-  codex_env_assert_safe_target "$resource_path" ||
-    codex_env_die "managed target became unsafe before apply"
-  resource_target=$(codex_env_target_absolute "$resource_path") ||
-    codex_env_die "invalid managed target path"
+  materialized_file \
+  applied_digest; do
+  codex_env_transaction_assert_safe "$member_role" "$member_reference" ||
+    codex_env_die "transaction member became unsafe before apply"
+  member_target=$(codex_env_transaction_absolute \
+    "$member_role" "$member_reference") ||
+    codex_env_die "transaction member reference became invalid"
   if [ "$observed_exists" = true ]; then
-    [ -f "$resource_target" ] && [ ! -L "$resource_target" ] ||
-      codex_env_die "managed target changed after backup"
-    current_digest=$(codex_env_sha256_file "$resource_target") ||
-      codex_env_die "unable to recheck managed target"
+    [ -f "$member_target" ] && [ ! -L "$member_target" ] ||
+      codex_env_die "transaction member changed after backup"
+    current_digest=$(codex_env_sha256_file "$member_target") ||
+      codex_env_die "unable to recheck transaction member"
     [ "sha256:$current_digest" = "$observed_digest" ] ||
-      codex_env_die "managed target changed after backup"
-  elif [ -e "$resource_target" ] || [ -L "$resource_target" ]; then
-    codex_env_die "managed target appeared after backup"
+      codex_env_die "transaction member changed after backup"
+  elif [ -e "$member_target" ] || [ -L "$member_target" ]; then
+    codex_env_die "transaction member appeared after backup"
   fi
-done <"$RESOURCE_ROWS"
+done <"$TRANSACTION_ROWS"
 
 write_run_state applying "" ||
   codex_env_die "unable to record applying run state"
 while IFS='	' read -r \
+  member_id \
+  member_role \
+  member_reference \
+  write_required \
+  observed_exists \
+  observed_digest \
+  materialized_file \
+  applied_digest; do
+  member_target=$(codex_env_transaction_absolute \
+    "$member_role" "$member_reference") ||
+    codex_env_die "transaction member reference is invalid"
+  if [ "$write_required" = false ]; then
+    current_digest=$(codex_env_sha256_file "$member_target") ||
+      codex_env_die "unable to verify non-writing transaction member"
+    [ "sha256:$current_digest" = "$applied_digest" ] ||
+      codex_env_die "non-writing transaction member drifted"
+    continue
+  fi
+  if ! codex_env_transaction_install \
+    "$materialized_file" "$member_role" "$member_reference"; then
+    if [ -f "$member_target" ] && [ ! -L "$member_target" ]; then
+      current_digest=$(codex_env_sha256_file "$member_target") || :
+      if [ "sha256:${current_digest:-}" = "$applied_digest" ]; then
+        printf '%s\n' "$member_id" >>"$APPLIED_IDS"
+        APPLY_WRITES_STARTED=true
+      fi
+    fi
+    codex_env_die "atomic transaction member install failed"
+  fi
+  printf '%s\n' "$member_id" >>"$APPLIED_IDS" ||
+    codex_env_die "unable to record applied resource"
+  APPLY_WRITES_STARTED=true
+  current_digest=$(codex_env_sha256_file "$member_target") ||
+    codex_env_die "unable to verify applied transaction member"
+  [ "sha256:$current_digest" = "$applied_digest" ] ||
+    codex_env_die "applied transaction member verification failed"
+done <"$TRANSACTION_ROWS"
+
+while IFS='	' read -r \
   resource_id \
   resource_path \
+  resource_ownership \
   resource_action \
   desired_digest \
   observed_exists \
@@ -538,30 +932,44 @@ while IFS='	' read -r \
   materializer \
   source_digest \
   source_size \
-  source_mode; do
-  materialized_file="$APPLY_TMP/materialized-$resource_id"
-  if ! codex_env_atomic_install "$materialized_file" "$resource_path"; then
-    resource_target=$(codex_env_target_absolute "$resource_path") || :
-    if [ -n "${resource_target:-}" ] &&
-      [ -f "$resource_target" ] &&
-      [ ! -L "$resource_target" ]; then
-      current_digest=$(codex_env_sha256_file "$resource_target") || :
-      if [ "sha256:${current_digest:-}" = "$desired_digest" ]; then
-        printf '%s\n' "$resource_id" >>"$APPLIED_IDS"
-        APPLY_WRITES_STARTED=true
-      fi
-    fi
-    codex_env_die "atomic managed target install failed"
-  fi
-  printf '%s\n' "$resource_id" >>"$APPLIED_IDS" ||
-    codex_env_die "unable to record applied resource"
-  APPLY_WRITES_STARTED=true
+  source_mode \
+  merge_driver \
+  merge_mode \
+  merge_marker_id \
+  merge_ownership_scope \
+  proof_reference \
+  proof_state \
+  proof_digest \
+  observed_region_digest \
+  desired_region_digest \
+  adoption_requested \
+  adoption_basis; do
+  [ "$resource_ownership" = merged ] || continue
   resource_target=$(codex_env_target_absolute "$resource_path") ||
-    codex_env_die "invalid managed target path"
-  current_digest=$(codex_env_sha256_file "$resource_target") ||
-    codex_env_die "unable to verify applied target"
-  [ "sha256:$current_digest" = "$desired_digest" ] ||
-    codex_env_die "applied target verification failed"
+    codex_env_die "unable to resolve applied managed-section target"
+  proof_file=$(codex_env_ownership_proof_absolute "$proof_reference") ||
+    codex_env_die "unable to resolve applied ownership proof"
+  codex_env_ownership_proof_valid \
+    "$proof_file" "$resource_id" "$resource_path" "$merge_driver" \
+    "$merge_marker_id" "$merge_ownership_scope" ||
+    codex_env_die "applied ownership proof validation failed"
+  [ "$(jq -r '.managed_region_digest' "$proof_file")" = \
+    "$desired_region_digest" ] &&
+    [ "$(jq -r '.source_digest' "$proof_file")" = "$source_digest" ] ||
+    codex_env_die "applied ownership proof does not bind desired digests"
+  verified_region="$APPLY_TMP/verified-region-$resource_id"
+  : >"$verified_region"
+  codex_env_managed_section_extract \
+    "$resource_target" "$merge_marker_id" "$verified_region" ||
+    codex_env_die "unable to verify applied managed section"
+  verified_region_digest=$(codex_env_sha256_file "$verified_region") ||
+    codex_env_die "unable to digest applied managed section"
+  [ "sha256:$verified_region_digest" = "$desired_region_digest" ] ||
+    codex_env_die "applied managed section differs from desired region"
+  verified_target_digest=$(codex_env_sha256_file "$resource_target") ||
+    codex_env_die "unable to digest applied managed-section target"
+  [ "sha256:$verified_target_digest" = "$desired_digest" ] ||
+    codex_env_die "applied managed-section target differs from the approved plan"
 done <"$RESOURCE_ROWS"
 
 write_run_state verifying "" ||

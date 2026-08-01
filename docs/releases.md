@@ -22,7 +22,7 @@ tag without v
 
 ```sh
 ./scripts/release-check \
-  --tag v1.5.0 \
+  --tag v1.6.0 \
   --output dist
 ```
 
@@ -33,12 +33,15 @@ tag without v
 - POSIX shell 与 JSON 语法；
 - 完整测试和 Doctor；
 - 归档不含 `.git`、state、backup、`.env` 或认证文件；
+- 发布树文本不含常见凭据形态或个人主目录、数据卷绝对路径；
+- 在隔离的 HOME/XDG 目录中解包归档并运行 version、help、bootstrap dry-run
+  和 Doctor，且不产生持久用户配置或状态；
 - 资产 checksum 可自行复验。
 
 输出：
 
 ```text
-dist/codex-environment-1.5.0.tar.gz
+dist/codex-environment-1.6.0.tar.gz
 dist/SHA256SUMS
 ```
 
@@ -68,7 +71,7 @@ shasum -a 256 -c SHA256SUMS
 
 ## 当前供应链范围
 
-v1.5 是 shell、JSON、Markdown 和公开 chezmoi source 的源码发行物，没有编译
+v1.6 是 shell、JSON、Markdown 和公开 chezmoi source 的源码发行物，没有编译
 二进制，也不包含用户 XDG desired source。因此当前版本要求 checksums，但不
 声称提供：
 

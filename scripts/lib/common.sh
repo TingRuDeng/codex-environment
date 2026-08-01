@@ -135,6 +135,69 @@ codex_env_have() {
   command -v "$1" >/dev/null 2>&1
 }
 
+codex_env_tree_scan_pattern() {
+  codex_env_scan_root=$1
+  codex_env_scan_pattern=$2
+  codex_env_scan_tmp=$(mktemp -d \
+    "${TMPDIR:-/tmp}/codex-environment-scan.XXXXXX") || return 2
+  codex_env_scan_found="$codex_env_scan_tmp/found"
+  codex_env_scan_error="$codex_env_scan_tmp/error"
+
+  if ! find "$codex_env_scan_root" \
+    -path "$codex_env_scan_root/.git" -prune -o \
+    -type f -exec sh -c '
+      pattern=$1
+      found=$2
+      error=$3
+      shift 3
+      for file do
+        if grep -I -q -E "$pattern" "$file"; then
+          : >"$found" || exit 3
+        else
+          status=$?
+          if [ "$status" -ne 1 ]; then
+            : >"$error" || exit 3
+          fi
+        fi
+      done
+    ' sh "$codex_env_scan_pattern" "$codex_env_scan_found" \
+      "$codex_env_scan_error" {} +; then
+    : >"$codex_env_scan_error"
+  fi
+
+  if [ -e "$codex_env_scan_error" ]; then
+    codex_env_scan_result=2
+  elif [ -e "$codex_env_scan_found" ]; then
+    codex_env_scan_result=0
+  else
+    codex_env_scan_result=1
+  fi
+  rm -rf "$codex_env_scan_tmp"
+  return "$codex_env_scan_result"
+}
+
+codex_env_tree_has_sensitive_content() {
+  codex_env_sensitive_root=$1
+  codex_env_sensitive_pattern='s'
+  codex_env_sensitive_pattern="${codex_env_sensitive_pattern}k-[A-Za-z0-9_-]{20,}|g"
+  codex_env_sensitive_pattern="${codex_env_sensitive_pattern}hp_[A-Za-z0-9]{20,}|github_"
+  codex_env_sensitive_pattern="${codex_env_sensitive_pattern}pat_[A-Za-z0-9_]{20,}|Bearer[[:space:]]+"
+  codex_env_sensitive_pattern="${codex_env_sensitive_pattern}[A-Za-z0-9._-]{20,}|Cookie:[[:space:]]*"
+  codex_env_sensitive_pattern="${codex_env_sensitive_pattern}[A-Za-z0-9._~+/=-]{20,}|BEGIN ([A-Z0-9]+[[:space:]]+)*PRIVATE"
+  codex_env_sensitive_pattern="${codex_env_sensitive_pattern} KEY"
+  codex_env_tree_scan_pattern \
+    "$codex_env_sensitive_root" "$codex_env_sensitive_pattern"
+}
+
+codex_env_tree_has_personal_absolute_path() {
+  codex_env_personal_root=$1
+  codex_env_personal_pattern='/User'
+  codex_env_personal_pattern="${codex_env_personal_pattern}s/|/Volume"
+  codex_env_personal_pattern="${codex_env_personal_pattern}s/"
+  codex_env_tree_scan_pattern \
+    "$codex_env_personal_root" "$codex_env_personal_pattern"
+}
+
 codex_env_die() {
   printf 'ERROR: %s\n' "$*" >&2
   exit 1

@@ -289,7 +289,7 @@
                     "const": "managed-section-v1"
                   },
                   "mode": {
-                    "const": "detect-only"
+                    "const": "proof-gated-write"
                   },
                   "marker_id": {
                     "type": "string",
@@ -303,7 +303,7 @@
                     "pattern": "^xdg:codex-environment/ownership/[a-z0-9][a-z0-9-]*\\.json$"
                   },
                   "proof_schema": {
-                    "const": "schemas/managed-section-ownership.schema.json"
+                    "const": "schemas/managed-section-ownership-v2.schema.json"
                   }
                 }
               }
