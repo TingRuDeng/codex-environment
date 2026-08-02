@@ -5,6 +5,21 @@ public contract at 1.0.0.
 
 ## [Unreleased]
 
+## 1.7.1 - 2026-08-02
+
+### Added
+
+- Added best-effort, read-only process observation to `mcp-admission status`,
+  separating total observed processes from PID-lease-managed processes.
+
+### Changed
+
+- Narrowed the MCP admission contract to configured stdio launches that
+  explicitly use the wrapper. ChatGPT App code-mode host `node_repl` is now
+  documented and reported as observe-only.
+- Extended Doctor and release smoke checks to validate the managed/unmanaged
+  boundary without killing processes or manufacturing leases.
+
 ## 1.7.0 - 2026-08-02
 
 ### Added

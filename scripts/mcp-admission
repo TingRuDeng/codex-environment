@@ -40,7 +40,8 @@ Usage:
   scripts/mcp-admission run --server node_repl|codegraph -- COMMAND [ARG...]
 
 status is read-only. run enforces the current resource state and per-server
-lease limit before replacing itself with the configured optional MCP server.
+lease limit before replacing itself with a configured optional stdio MCP
+server. ChatGPT App code-mode host processes are observed only.
 EOF
 }
 
@@ -104,6 +105,7 @@ mcp_reset_lease_counts() {
   MCP_STALE_LEASES=0
   MCP_INVALID_LEASES=0
   MCP_STATE_STATUS=absent
+  : >"$MCP_TMP/active-leases"
 }
 
 mcp_scan_leases() {
@@ -178,6 +180,8 @@ mcp_scan_leases() {
       continue
     }
     if kill -0 "$mcp_lease_pid" 2>/dev/null; then
+      printf '%s:%s\n' "$mcp_lease_server" "$mcp_lease_pid" \
+        >>"$MCP_TMP/active-leases"
       case "$mcp_lease_server" in
         node_repl)
           MCP_ACTIVE_NODE_REPL=$((MCP_ACTIVE_NODE_REPL + 1))
@@ -200,6 +204,70 @@ mcp_scan_leases() {
     done <"$MCP_TMP/stale-leases"
     MCP_STALE_LEASES=0
   fi
+}
+
+mcp_observe_processes() {
+  MCP_PROCESS_PROBE_STATUS=unavailable
+  MCP_OBSERVED_NODE_REPL=null
+  MCP_OBSERVED_CODEGRAPH=null
+  MCP_UNMANAGED_NODE_REPL=null
+  MCP_UNMANAGED_CODEGRAPH=null
+
+  if [ "${CODEX_ENV_ADMISSION_TEST_MODE:-0}" = 1 ]; then
+    mcp_observed_node=${CODEX_ENV_MCP_ADMISSION_TEST_OBSERVED_NODE_REPL:-unavailable}
+    mcp_observed_codegraph=${CODEX_ENV_MCP_ADMISSION_TEST_OBSERVED_CODEGRAPH:-unavailable}
+    mcp_unmanaged_node=${CODEX_ENV_MCP_ADMISSION_TEST_UNMANAGED_NODE_REPL:-unavailable}
+    mcp_unmanaged_codegraph=${CODEX_ENV_MCP_ADMISSION_TEST_UNMANAGED_CODEGRAPH:-unavailable}
+    case "$mcp_observed_node:$mcp_observed_codegraph:$mcp_unmanaged_node:$mcp_unmanaged_codegraph" in
+      *[!0-9:]* | :* | *: | *::*)
+        return 0
+        ;;
+    esac
+  else
+    [ "$(uname -s 2>/dev/null || printf unknown)" = Darwin ] || return 0
+    if ! ps -ax -o pid=,command= >"$MCP_TMP/processes" 2>/dev/null; then
+      return 0
+    fi
+    if ! awk '
+      /(^|[[:space:]])\/[^[:space:]]*\/node_repl([[:space:]]|$)/ {
+        print "node_repl:" $1
+      }
+      /(^|[[:space:]])[^[:space:]]*node[[:space:]]+[^[:space:]]*\/\.bin\/codegraph[[:space:]]+serve[[:space:]]+--mcp([[:space:]]|$)/ {
+        print "codegraph:" $1
+      }
+    ' "$MCP_TMP/processes" >"$MCP_TMP/observed-processes"; then
+      return 0
+    fi
+    mcp_observed_node=0
+    mcp_observed_codegraph=0
+    mcp_unmanaged_node=0
+    mcp_unmanaged_codegraph=0
+    while IFS=: read -r mcp_observed_server mcp_observed_pid; do
+      [ -n "$mcp_observed_server" ] || continue
+      case "$mcp_observed_server" in
+        node_repl)
+          mcp_observed_node=$((mcp_observed_node + 1))
+          if ! grep -F -x "$mcp_observed_server:$mcp_observed_pid" \
+            "$MCP_TMP/active-leases" >/dev/null 2>&1; then
+            mcp_unmanaged_node=$((mcp_unmanaged_node + 1))
+          fi
+          ;;
+        codegraph)
+          mcp_observed_codegraph=$((mcp_observed_codegraph + 1))
+          if ! grep -F -x "$mcp_observed_server:$mcp_observed_pid" \
+            "$MCP_TMP/active-leases" >/dev/null 2>&1; then
+            mcp_unmanaged_codegraph=$((mcp_unmanaged_codegraph + 1))
+          fi
+          ;;
+      esac
+    done <"$MCP_TMP/observed-processes"
+  fi
+
+  MCP_PROCESS_PROBE_STATUS=available
+  MCP_OBSERVED_NODE_REPL=$mcp_observed_node
+  MCP_OBSERVED_CODEGRAPH=$mcp_observed_codegraph
+  MCP_UNMANAGED_NODE_REPL=$mcp_unmanaged_node
+  MCP_UNMANAGED_CODEGRAPH=$mcp_unmanaged_codegraph
 }
 
 mcp_prepare_runtime_state() {
@@ -286,6 +354,7 @@ mcp_print_status() {
     mcp_deny invalid-resource-report none UNKNOWN
   mcp_set_limits || mcp_deny invalid-resource-state none UNKNOWN
   mcp_scan_leases false || mcp_status_exit=1
+  mcp_observe_processes
   MCP_LOCK_PRESENT=false
   if [ -e "$MCP_LOCK_DIR" ] || [ -L "$MCP_LOCK_DIR" ]; then
     if [ -d "$MCP_LOCK_DIR" ] && [ ! -L "$MCP_LOCK_DIR" ]; then
@@ -307,6 +376,11 @@ mcp_print_status() {
     --argjson codegraph_limit "$MCP_CODEGRAPH_LIMIT" \
     --argjson node_active "$MCP_ACTIVE_NODE_REPL" \
     --argjson codegraph_active "$MCP_ACTIVE_CODEGRAPH" \
+    --arg process_probe_status "$MCP_PROCESS_PROBE_STATUS" \
+    --argjson observed_node "$MCP_OBSERVED_NODE_REPL" \
+    --argjson observed_codegraph "$MCP_OBSERVED_CODEGRAPH" \
+    --argjson unmanaged_node "$MCP_UNMANAGED_NODE_REPL" \
+    --argjson unmanaged_codegraph "$MCP_UNMANAGED_CODEGRAPH" \
     --argjson stale "$MCP_STALE_LEASES" \
     --argjson invalid "$MCP_INVALID_LEASES" '
       {
@@ -314,6 +388,10 @@ mcp_print_status() {
         role: "optional-local-root-mcp-admission-status",
         mode: "enforcing-launch-wrapper",
         enforcement: true,
+        enforcement_scope: {
+          configured_stdio_launches: "wrapped-only",
+          chatgpt_app_code_mode_host_node_repl: "observe-only"
+        },
         resource: {
           state: $resource_state,
           reasons: $resource_reasons
@@ -333,6 +411,17 @@ mcp_print_status() {
           stale: $stale,
           invalid: $invalid
         },
+        observed_processes: {
+          probe_status: $process_probe_status,
+          active: {
+            node_repl: $observed_node,
+            codegraph: $observed_codegraph
+          },
+          unmanaged: {
+            node_repl: $unmanaged_node,
+            codegraph: $unmanaged_codegraph
+          }
+        },
         mutation: false
       }
     ')
@@ -340,10 +429,12 @@ mcp_print_status() {
     printf '%s\n' "$MCP_STATUS_JSON"
   else
     printf \
-      'MCP-ADMISSION state=%s node_repl=%s/%s codegraph=%s/%s storage=%s stale=%s invalid=%s\n' \
+      'MCP-ADMISSION state=%s managed_node_repl=%s/%s managed_codegraph=%s/%s observed_node_repl=%s unmanaged_node_repl=%s probe=%s storage=%s stale=%s invalid=%s\n' \
       "$MCP_RESOURCE_STATE" \
       "$MCP_ACTIVE_NODE_REPL" "$MCP_NODE_REPL_LIMIT" \
       "$MCP_ACTIVE_CODEGRAPH" "$MCP_CODEGRAPH_LIMIT" \
+      "$MCP_OBSERVED_NODE_REPL" "$MCP_UNMANAGED_NODE_REPL" \
+      "$MCP_PROCESS_PROBE_STATUS" \
       "$MCP_STATE_STATUS" "$MCP_STALE_LEASES" "$MCP_INVALID_LEASES"
   fi
   return "$mcp_status_exit"
