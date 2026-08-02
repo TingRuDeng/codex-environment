@@ -48,7 +48,7 @@ pass "doctor validates the pre-jq bootstrap path with plutil"
 
 jq -e '
   .schema_version == 1 and
-  .contract_version == "1.7.1" and
+  .contract_version == "1.7.2" and
   .role == "optional-local-subagent-resource-admission" and
   .command == "codex-environment resource-admission" and
   .mode == "audit-only" and
@@ -90,7 +90,7 @@ jq -e '
 
 jq -e '
   .schema_version == 1 and
-  .contract_version == "1.7.1" and
+  .contract_version == "1.7.2" and
   .role == "optional-local-root-mcp-admission" and
   .command == "codex-environment mcp-admission" and
   .mode == "enforcing-launch-wrapper" and
@@ -203,6 +203,31 @@ printf '%s\n' "$RESOURCE_SWAP_DIAGNOSTIC" | jq -e '
   (.reasons | index("swap-to-physical-very-high-diagnostic")) != null
 ' >/dev/null || fail "historical swap usage changed the admission state"
 
+RESOURCE_PROCESS_SNAPSHOT=$(printf '%s\n' \
+  '/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node_repl' \
+  '/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node_repl' \
+  '/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node_repl' \
+  'node /opt/codegraph/node_modules/.bin/codegraph serve --mcp' \
+  '/Applications/ChatGPT.app/Contents/Resources/codex sandbox -c default_permissions=node_repl -- /opt/cua_node/bin/node kernel.js' \
+  '/Applications/ChatGPT.app/Contents/Resources/codex app-server --config permissions.node_repl=true' \
+  '/bin/sh /opt/codegraph-worker --parent-command "codegraph serve --mcp"')
+RESOURCE_EXACT_PROCESS_COUNT=$(
+  CODEX_ENV_ADMISSION_TEST_MODE=1 \
+    CODEX_ENV_ADMISSION_TEST_MEMORY_FREE_PERCENT=50 \
+    CODEX_ENV_ADMISSION_TEST_LOAD_1=2 \
+    CODEX_ENV_ADMISSION_TEST_CPU_COUNT=10 \
+    CODEX_ENV_ADMISSION_TEST_SWAP_TO_PHYSICAL_PERCENT=0 \
+    CODEX_ENV_ADMISSION_TEST_HIGH_COST_MCP_PROCESSES=unavailable \
+    CODEX_ENV_ADMISSION_TEST_PROCESS_SNAPSHOT="$RESOURCE_PROCESS_SNAPSHOT" \
+    "$ROOT/scripts/resource-admission" --json
+)
+printf '%s\n' "$RESOURCE_EXACT_PROCESS_COUNT" | jq -e '
+  .state == "GREEN" and
+  .metrics.high_cost_mcp_processes == {status: "available", value: 4} and
+  (.reasons | index("high-cost-mcp-processes-at-yellow-threshold")) == null
+' >/dev/null || fail "resource admission counted MCP names in unrelated arguments"
+pass "resource admission counts only exact high-cost MCP service commands"
+
 RESOURCE_HOOK_OUTPUT=$(printf '%s\n' \
   '{"hook_event_name":"PreToolUse","tool_name":"spawn_agent"}' |
   CODEX_ENV_ADMISSION_TEST_MODE=1 \
@@ -222,7 +247,7 @@ pass "resource admission states and audit-only Hook are deterministic"
 
 jq -e '
   .schema_version == 1 and
-  .contract_version == "1.7.1" and
+  .contract_version == "1.7.2" and
   .role == "optional-external-evidence" and
   .research_method.reference_implementation == "chatgpt-deep-research" and
   .runtime.core_required == false and
@@ -248,7 +273,7 @@ jq -e '
   fail "optional research contract widened the runtime or authority boundary"
 jq -e '
   .schema_version == 1 and
-  .contract_version == "1.7.1" and
+  .contract_version == "1.7.2" and
   .role == "optional-external-advisor" and
   .binding.project_label_source == "exact-local-project-label" and
   .binding.title_template == "<PROJECT_LABEL>-<ADVISOR_TYPE>" and
@@ -1164,7 +1189,7 @@ jq -e '
 jq -e '
   .schema_version == 1 and
   .state_schema_version == 1 and
-  .created_by_version == "1.7.1"
+  .created_by_version == "1.7.2"
 ' "$SUCCESS_STATE/state-metadata.json" >/dev/null ||
   fail "successful apply did not record state compatibility metadata"
 jq -e '
@@ -2565,8 +2590,8 @@ V10_UPDATE=$(
 )
 printf '%s\n' "$V10_UPDATE" | jq -e '
   .mode == "read-only" and
-  .current.version == "1.7.1" and
-  .candidate.version == "1.7.1" and
+  .current.version == "1.7.2" and
+  .candidate.version == "1.7.2" and
   .condition == "Ready" and
   .action == "none" and
   .state.compatible == true and
@@ -2713,8 +2738,8 @@ if HOME="$V10_CASE/home" \
   fail "update accepted different release inputs under the current version"
 fi
 jq -e '
-  .current.version == "1.7.1" and
-  .candidate.version == "1.7.1" and
+  .current.version == "1.7.2" and
+  .candidate.version == "1.7.2" and
   .condition == "Blocked" and
   .action == "blocked" and
   .explanation.risk == "high"
@@ -2771,7 +2796,7 @@ CANDIDATE_UPDATE=$(
     "$ROOT/scripts/update" --check --candidate "$CANDIDATE" --json
 )
 printf '%s\n' "$CANDIDATE_UPDATE" | jq -e '
-  .current.version == "1.7.1" and
+  .current.version == "1.7.2" and
   .candidate.version == "1.8.0" and
   .condition == "Ready" and
   .action == "upgrade" and

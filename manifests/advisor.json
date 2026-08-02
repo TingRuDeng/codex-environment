@@ -1,7 +1,7 @@
 {
   "$schema": "../schemas/advisor-contract.schema.json",
   "schema_version": 1,
-  "contract_version": "1.7.1",
+  "contract_version": "1.7.2",
   "role": "optional-external-advisor",
   "binding": {
     "project_label_source": "exact-local-project-label",

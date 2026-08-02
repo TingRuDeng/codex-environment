@@ -39,6 +39,16 @@ is_nonnegative_integer() {
     grep -E '^[0-9]+$' >/dev/null 2>&1
 }
 
+count_high_cost_mcp_processes() {
+  LC_ALL=C awk '
+    /^[[:space:]]*([^[:space:]]*\/)?node_repl([[:space:]]|$)/ ||
+    /^[[:space:]]*([^[:space:]]*\/)?node[[:space:]]+[^[:space:]]*\/\.bin\/codegraph[[:space:]]+serve[[:space:]]+--mcp([[:space:]]|$)/ {
+      count += 1
+    }
+    END { print count + 0 }
+  '
+}
+
 number_ge() {
   awk -v left="$1" -v right="$2" \
     'BEGIN { exit !((left + 0) >= (right + 0)) }'
@@ -129,7 +139,13 @@ case "${CODEX_ENV_ADMISSION_TEST_MODE:-0}" in
       SWAP_VALUE=
     fi
 
-    PROCESS_VALUE=${CODEX_ENV_ADMISSION_TEST_HIGH_COST_MCP_PROCESSES:-unavailable}
+    if [ "${CODEX_ENV_ADMISSION_TEST_PROCESS_SNAPSHOT+x}" = x ]; then
+      PROCESS_VALUE=$(printf '%s\n' \
+        "$CODEX_ENV_ADMISSION_TEST_PROCESS_SNAPSHOT" |
+        count_high_cost_mcp_processes)
+    else
+      PROCESS_VALUE=${CODEX_ENV_ADMISSION_TEST_HIGH_COST_MCP_PROCESSES:-unavailable}
+    fi
     if [ "$PROCESS_VALUE" != unavailable ]; then
       is_nonnegative_integer "$PROCESS_VALUE" ||
         codex_env_die "invalid test high-cost MCP process count"
@@ -225,13 +241,7 @@ if [ "$PROBE_MODE" = live ]; then
     PROCESS_OUTPUT=$(ps -axo command= 2>/dev/null || true)
     if [ -n "$PROCESS_OUTPUT" ]; then
       PROCESS_VALUE=$(printf '%s\n' "$PROCESS_OUTPUT" |
-        awk '
-          /node_repl/ || /codegraph.*serve.*--mcp/ {
-            if ($0 !~ /resource-admission/ &&
-                $0 !~ /mcp-admission/) count++
-          }
-          END { print count + 0 }
-        ')
+        count_high_cost_mcp_processes)
       if is_nonnegative_integer "$PROCESS_VALUE"; then
         PROCESS_STATUS=available
       else

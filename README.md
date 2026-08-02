@@ -2,7 +2,7 @@
 
 面向 macOS 的开源 Codex 环境契约与安全协调工具。它把公开工具、用户选择、本机状态和敏感信息分层管理，使环境可以先观察、再计划、经明确批准后只修改已认领的目标。
 
-当前版本为 v1.7.1 Built-in node_repl Boundary：
+当前版本为 v1.7.2 Exact MCP Process Probe：
 
 - `inventory`、`init`、`import`、`plan`、`update --check` 和 `migrate --check` 只读；
 - `apply` 只写 profile 显式选择的 `managed` 目标，或显式首次认领/已有 active
@@ -46,6 +46,10 @@ Public Tool
 - `GREEN`：建议最多再并行两个子代理；
 - `YELLOW`：建议只串行一个子代理；
 - `RED` 或 `UNKNOWN`：建议不再创建子代理。
+
+高成本 MCP 进程探针只匹配实际 `node_repl` 可执行命令，以及由 Node 启动的
+`node_modules/.bin/codegraph serve --mcp` 服务；沙箱权限、配置或父命令参数中仅出现
+这些名称不会增加计数。
 
 MultiAgentV2 的预期会话硬上限仍为 3（一个 root 加两个子代理）。本机若要让默认
 子代理禁用 `node_repl` 和 CodeGraph MCP，用户自管 raw-copy source 必须为每个服务
@@ -279,7 +283,7 @@ xdg:codex-environment
 - `manifests/`：声明产品边界、ownership、兼容范围、Skill 来源、顾问和研究边界。
 - `profiles/`：提供 fail-closed 默认 profile；个人 profile 应留在私有位置。
 - `schemas/`：定义公共 JSON 契约。
-- `migrations/`：登记 state schema 迁移；v1.7.1 当前 schema 仍为 1，无需伪造迁移。
+- `migrations/`：登记 state schema 迁移；v1.7.2 当前 schema 仍为 1，无需伪造迁移。
 - `chezmoi/`：渲染被显式选择的 portable policy，不直接接管整个目录。
 - XDG 用户源：保存用户自有完整 desired file，不属于仓库或发布产物。
 - `templates/`：提供不含个人数据的可复制请求模板。
