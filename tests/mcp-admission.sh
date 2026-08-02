@@ -45,6 +45,10 @@ run_fixture() {
     CODEX_ENV_ADMISSION_TEST_CPU_COUNT=10 \
     CODEX_ENV_ADMISSION_TEST_SWAP_TO_PHYSICAL_PERCENT="$fixture_swap" \
     CODEX_ENV_ADMISSION_TEST_HIGH_COST_MCP_PROCESSES=0 \
+    CODEX_ENV_MCP_ADMISSION_TEST_OBSERVED_NODE_REPL="${MCP_TEST_OBSERVED_NODE_REPL:-0}" \
+    CODEX_ENV_MCP_ADMISSION_TEST_OBSERVED_CODEGRAPH="${MCP_TEST_OBSERVED_CODEGRAPH:-0}" \
+    CODEX_ENV_MCP_ADMISSION_TEST_UNMANAGED_NODE_REPL="${MCP_TEST_UNMANAGED_NODE_REPL:-0}" \
+    CODEX_ENV_MCP_ADMISSION_TEST_UNMANAGED_CODEGRAPH="${MCP_TEST_UNMANAGED_CODEGRAPH:-0}" \
     "$@"
 }
 
@@ -78,19 +82,55 @@ printf '%s\n' \
 chmod 755 "$MCP_BACKEND"
 
 STATUS_STATE="$MCP_TEST_TMP/status-state"
+MCP_TEST_OBSERVED_NODE_REPL=1
+MCP_TEST_OBSERVED_CODEGRAPH=0
+MCP_TEST_UNMANAGED_NODE_REPL=1
+MCP_TEST_UNMANAGED_CODEGRAPH=0
 STATUS_JSON=$(run_fixture "$STATUS_STATE" 50 80 \
   "$ROOT/scripts/mcp-admission" status --json)
+unset MCP_TEST_OBSERVED_NODE_REPL MCP_TEST_OBSERVED_CODEGRAPH \
+  MCP_TEST_UNMANAGED_NODE_REPL MCP_TEST_UNMANAGED_CODEGRAPH
 printf '%s\n' "$STATUS_JSON" | jq -e '
   .enforcement == true and
+  .enforcement_scope == {
+    configured_stdio_launches: "wrapped-only",
+    chatgpt_app_code_mode_host_node_repl: "observe-only"
+  } and
   .resource.state == "GREEN" and
   (.resource.reasons | index("swap-to-physical-very-high-diagnostic")) != null and
   .limits == {node_repl: 2, codegraph: 1} and
   .leases.storage_status == "absent" and
+  .observed_processes == {
+    probe_status: "available",
+    active: {node_repl: 1, codegraph: 0},
+    unmanaged: {node_repl: 1, codegraph: 0}
+  } and
   .mutation == false
 ' >/dev/null || fail "MCP admission status did not preserve diagnostic-only swap"
 [ ! -e "$STATUS_STATE/codex-environment" ] ||
   fail "MCP admission status created persistent state"
 pass "MCP admission status is read-only and swap is diagnostic-only"
+
+UNAVAILABLE_STATE="$MCP_TEST_TMP/unavailable-observation-state"
+MCP_TEST_OBSERVED_NODE_REPL=unavailable
+MCP_TEST_OBSERVED_CODEGRAPH=unavailable
+MCP_TEST_UNMANAGED_NODE_REPL=unavailable
+MCP_TEST_UNMANAGED_CODEGRAPH=unavailable
+UNAVAILABLE_JSON=$(run_fixture "$UNAVAILABLE_STATE" 50 0 \
+  "$ROOT/scripts/mcp-admission" status --json)
+unset MCP_TEST_OBSERVED_NODE_REPL MCP_TEST_OBSERVED_CODEGRAPH \
+  MCP_TEST_UNMANAGED_NODE_REPL MCP_TEST_UNMANAGED_CODEGRAPH
+printf '%s\n' "$UNAVAILABLE_JSON" | jq -e '
+  .enforcement == true and
+  .observed_processes == {
+    probe_status: "unavailable",
+    active: {node_repl: null, codegraph: null},
+    unmanaged: {node_repl: null, codegraph: null}
+  }
+' >/dev/null || fail "unavailable process observation changed enforcement status"
+[ ! -e "$UNAVAILABLE_STATE/codex-environment" ] ||
+  fail "unavailable observation status created persistent state"
+pass "process observation is best-effort and status remains read-only"
 
 GREEN_STATE="$MCP_TEST_TMP/green-state"
 GREEN_MARKERS="$MCP_TEST_TMP/green-markers"
@@ -116,12 +156,20 @@ if ! wait_for_count "$GREEN_MARKERS" 2; then
 fi
 wait_for_count "$GREEN_RESULTS" 1 ||
   fail "GREEN atomic admission did not reject the excess backend"
+MCP_TEST_OBSERVED_NODE_REPL=3
+MCP_TEST_OBSERVED_CODEGRAPH=0
+MCP_TEST_UNMANAGED_NODE_REPL=1
+MCP_TEST_UNMANAGED_CODEGRAPH=0
 GREEN_STATUS=$(run_fixture "$GREEN_STATE" 50 0 \
   "$ROOT/scripts/mcp-admission" status --json)
+unset MCP_TEST_OBSERVED_NODE_REPL MCP_TEST_OBSERVED_CODEGRAPH \
+  MCP_TEST_UNMANAGED_NODE_REPL MCP_TEST_UNMANAGED_CODEGRAPH
 printf '%s\n' "$GREEN_STATUS" | jq -e '
   .resource.state == "GREEN" and
   .limits.node_repl == 2 and
   .leases.active.node_repl == 2 and
+  .observed_processes.active.node_repl == 3 and
+  .observed_processes.unmanaged.node_repl == 1 and
   .leases.invalid == 0
 ' >/dev/null || fail "GREEN node_repl leases are not bounded at two"
 touch "$GREEN_STOP"

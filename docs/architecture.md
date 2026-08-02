@@ -38,8 +38,9 @@ Public Tool
 8. 可选顾问可靠性控制面只协调哈希账本和状态转换，不包含 provider 传输。
 9. 可选资源准入面只读报告子代理压力；静态线程上限负责硬边界，Hook 第一阶段只
    追加审计上下文。
-10. 可选根会话 MCP 启动包装器用原子 PID 租约限制高成本 stdio MCP；仓库不自动
-    改写用户配置，也不主动终止既有进程。
+10. 可选根会话 MCP 启动包装器用原子 PID 租约限制显式包装的高成本 stdio MCP；
+    ChatGPT App code-mode host 内置 `node_repl` 仅观测，仓库不自动改写用户配置，
+    也不主动终止既有进程。
 
 项目不引入 Terraform/OpenTofu、OPA、Argo CD、Kubernetes controller、Ansible、Nix 或自研模板语言，只吸收它们已经验证的工程契约。
 
@@ -167,10 +168,12 @@ PID 租约并执行以下上限：`GREEN` 为 2/1，`YELLOW` 为 1/0，`RED` 与
 为 0/0（顺序均为 `node_repl`/CodeGraph）。交换空间只保留诊断作用；未包装的高成本
 进程仍通过全局进程计数影响资源状态，但不伪装成精确租约。
 
-`status` 完全只读；`run` 才创建私有状态，并在写入最小元数据租约后用 `exec` 替换
-包装器。死亡 PID 租约在下一次启动时回收，格式异常或无法安全取得锁时失败关闭。
-本项目不自动修改 `~/.codex/config.toml`、不终止进程、不重启 Codex，也不声称解决
-上游 MCP 生命周期问题。详见 ADR-0012。
+`status` 完全只读，并在进程探针可用时分别报告观测总数与未受管数量；`run` 才创建
+私有状态，并在写入最小元数据租约后用 `exec` 替换包装器。ChatGPT App code-mode
+host 内置 `node_repl` 不经过用户配置的 stdio transport，因此属于 `observe-only`，
+不受租约上限约束。死亡 PID 租约在下一次启动时回收，格式异常或无法安全取得锁时
+失败关闭。本项目不自动修改 `~/.codex/config.toml`、不终止进程、不重启 Codex，
+也不声称解决上游 MCP 生命周期问题。详见 ADR-0012。
 
 ## Desired、observed 与 plan
 
@@ -223,7 +226,7 @@ plan digest、备份 manifest 和未漂移目标全部有效。
 
 版本有三个独立轴：
 
-- tool/contract version：语义化版本，当前 `1.7.0`；
+- tool/contract version：语义化版本，当前 `1.7.1`；
 - JSON document `schema_version`：某一文档结构的版本；
 - local `state_schema_version`：本机状态布局，当前为 1。
 
@@ -268,6 +271,8 @@ GitHub workflow 使用固定 commit SHA 的官方 checkout action，并只在 ta
   onboarding，并让计划中的冲突修复提示直接区分“保持用户自管”与“安全 opt-in”。
 - v1.7：加入会话线程上限 3、需要完整 transport 的默认子代理高成本 MCP 隔离、
   audit-only 子代理资源建议，以及带原子 PID 租约的根会话 MCP 启动准入。
+- v1.7.1：明确准入只覆盖显式包装的 stdio 启动；ChatGPT App 内置 `node_repl`
+  仅以只读进程观测呈现，不计入受管租约。
 
 ## 项目级工具策略
 

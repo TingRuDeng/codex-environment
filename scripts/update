@@ -819,8 +819,10 @@ validate_release_tree() {
       .command == "codex-environment mcp-admission" and
       .mode == "enforcing-launch-wrapper" and
       .scope == {
-        decision: "root-stdio-mcp-launch",
+        decision: "configured-root-stdio-mcp-launch",
         servers: ["node_repl", "codegraph"],
+        configured_stdio_transport: "enforced-when-wrapped",
+        chatgpt_app_code_mode_host_node_repl: "observe-only",
         requires_optional_server: true,
         automatic_codex_config_mutation: false
       } and
@@ -881,6 +883,12 @@ validate_release_tree() {
       "scope"
     ]) and
     ((.properties | keys | sort) == (.required | sort)) and
+    .properties.scope.const.decision ==
+      "configured-root-stdio-mcp-launch" and
+    .properties.scope.const.configured_stdio_transport ==
+      "enforced-when-wrapped" and
+    .properties.scope.const.chatgpt_app_code_mode_host_node_repl ==
+      "observe-only" and
     .properties.scope.const.requires_optional_server == true and
     .properties.scope.const.automatic_codex_config_mutation == false and
     .properties.resource_input.const.swap_signal == "diagnostic-only" and

@@ -1,16 +1,18 @@
 {
   "$schema": "../schemas/mcp-admission-contract.schema.json",
   "schema_version": 1,
-  "contract_version": "1.7.0",
+  "contract_version": "1.7.1",
   "role": "optional-local-root-mcp-admission",
   "command": "codex-environment mcp-admission",
   "mode": "enforcing-launch-wrapper",
   "scope": {
-    "decision": "root-stdio-mcp-launch",
+    "decision": "configured-root-stdio-mcp-launch",
     "servers": [
       "node_repl",
       "codegraph"
     ],
+    "configured_stdio_transport": "enforced-when-wrapped",
+    "chatgpt_app_code_mode_host_node_repl": "observe-only",
     "requires_optional_server": true,
     "automatic_codex_config_mutation": false
   },

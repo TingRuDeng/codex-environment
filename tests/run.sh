@@ -48,7 +48,7 @@ pass "doctor validates the pre-jq bootstrap path with plutil"
 
 jq -e '
   .schema_version == 1 and
-  .contract_version == "1.7.0" and
+  .contract_version == "1.7.1" and
   .role == "optional-local-subagent-resource-admission" and
   .command == "codex-environment resource-admission" and
   .mode == "audit-only" and
@@ -90,11 +90,14 @@ jq -e '
 
 jq -e '
   .schema_version == 1 and
-  .contract_version == "1.7.0" and
+  .contract_version == "1.7.1" and
   .role == "optional-local-root-mcp-admission" and
   .command == "codex-environment mcp-admission" and
   .mode == "enforcing-launch-wrapper" and
+  .scope.decision == "configured-root-stdio-mcp-launch" and
   .scope.servers == ["node_repl", "codegraph"] and
+  .scope.configured_stdio_transport == "enforced-when-wrapped" and
+  .scope.chatgpt_app_code_mode_host_node_repl == "observe-only" and
   .scope.requires_optional_server == true and
   .scope.automatic_codex_config_mutation == false and
   .resource_input.swap_signal == "diagnostic-only" and
@@ -123,6 +126,12 @@ jq -e '
   .properties.schema_version.const == 1 and
   .properties.mode.const == "enforcing-launch-wrapper" and
   ((.properties | keys | sort) == (.required | sort)) and
+  .properties.scope.const.decision ==
+    "configured-root-stdio-mcp-launch" and
+  .properties.scope.const.configured_stdio_transport ==
+    "enforced-when-wrapped" and
+  .properties.scope.const.chatgpt_app_code_mode_host_node_repl ==
+    "observe-only" and
   .properties.scope.const.requires_optional_server == true and
   .properties.scope.const.automatic_codex_config_mutation == false and
   .properties.resource_input.const.unwrapped_process_accounting ==
@@ -213,7 +222,7 @@ pass "resource admission states and audit-only Hook are deterministic"
 
 jq -e '
   .schema_version == 1 and
-  .contract_version == "1.7.0" and
+  .contract_version == "1.7.1" and
   .role == "optional-external-evidence" and
   .research_method.reference_implementation == "chatgpt-deep-research" and
   .runtime.core_required == false and
@@ -239,7 +248,7 @@ jq -e '
   fail "optional research contract widened the runtime or authority boundary"
 jq -e '
   .schema_version == 1 and
-  .contract_version == "1.7.0" and
+  .contract_version == "1.7.1" and
   .role == "optional-external-advisor" and
   .binding.project_label_source == "exact-local-project-label" and
   .binding.title_template == "<PROJECT_LABEL>-<ADVISOR_TYPE>" and
@@ -1155,7 +1164,7 @@ jq -e '
 jq -e '
   .schema_version == 1 and
   .state_schema_version == 1 and
-  .created_by_version == "1.7.0"
+  .created_by_version == "1.7.1"
 ' "$SUCCESS_STATE/state-metadata.json" >/dev/null ||
   fail "successful apply did not record state compatibility metadata"
 jq -e '
@@ -2556,8 +2565,8 @@ V10_UPDATE=$(
 )
 printf '%s\n' "$V10_UPDATE" | jq -e '
   .mode == "read-only" and
-  .current.version == "1.7.0" and
-  .candidate.version == "1.7.0" and
+  .current.version == "1.7.1" and
+  .candidate.version == "1.7.1" and
   .condition == "Ready" and
   .action == "none" and
   .state.compatible == true and
@@ -2704,8 +2713,8 @@ if HOME="$V10_CASE/home" \
   fail "update accepted different release inputs under the current version"
 fi
 jq -e '
-  .current.version == "1.7.0" and
-  .candidate.version == "1.7.0" and
+  .current.version == "1.7.1" and
+  .candidate.version == "1.7.1" and
   .condition == "Blocked" and
   .action == "blocked" and
   .explanation.risk == "high"
@@ -2762,7 +2771,7 @@ CANDIDATE_UPDATE=$(
     "$ROOT/scripts/update" --check --candidate "$CANDIDATE" --json
 )
 printf '%s\n' "$CANDIDATE_UPDATE" | jq -e '
-  .current.version == "1.7.0" and
+  .current.version == "1.7.1" and
   .candidate.version == "1.8.0" and
   .condition == "Ready" and
   .action == "upgrade" and

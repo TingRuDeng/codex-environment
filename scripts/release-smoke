@@ -235,16 +235,29 @@ run_smoke_command \
   CODEX_ENV_ADMISSION_TEST_CPU_COUNT=10 \
   CODEX_ENV_ADMISSION_TEST_SWAP_TO_PHYSICAL_PERCENT=0 \
   CODEX_ENV_ADMISSION_TEST_HIGH_COST_MCP_PROCESSES=0 \
+  CODEX_ENV_MCP_ADMISSION_TEST_OBSERVED_NODE_REPL=1 \
+  CODEX_ENV_MCP_ADMISSION_TEST_OBSERVED_CODEGRAPH=0 \
+  CODEX_ENV_MCP_ADMISSION_TEST_UNMANAGED_NODE_REPL=1 \
+  CODEX_ENV_MCP_ADMISSION_TEST_UNMANAGED_CODEGRAPH=0 \
   "$PACKAGE_ROOT/scripts/codex-environment" mcp-admission status --json
 jq -e '
   .mode == "enforcing-launch-wrapper" and
   .enforcement == true and
+  .enforcement_scope == {
+    configured_stdio_launches: "wrapped-only",
+    chatgpt_app_code_mode_host_node_repl: "observe-only"
+  } and
   .resource.state == "GREEN" and
   .limits == {node_repl: 2, codegraph: 1} and
   .leases.storage_status == "absent" and
   .leases.active == {node_repl: 0, codegraph: 0} and
   .leases.stale == 0 and
   .leases.invalid == 0 and
+  .observed_processes == {
+    probe_status: "available",
+    active: {node_repl: 1, codegraph: 0},
+    unmanaged: {node_repl: 1, codegraph: 0}
+  } and
   .mutation == false
 ' "$SMOKE_LOG_DIR/mcp-admission-status.log" >/dev/null ||
   codex_env_die "release smoke MCP admission status is invalid"

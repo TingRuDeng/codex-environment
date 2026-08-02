@@ -2,7 +2,7 @@
 
 面向 macOS 的开源 Codex 环境契约与安全协调工具。它把公开工具、用户选择、本机状态和敏感信息分层管理，使环境可以先观察、再计划、经明确批准后只修改已认领的目标。
 
-当前版本为 v1.7.0 Bounded Resource Admission：
+当前版本为 v1.7.1 Built-in node_repl Boundary：
 
 - `inventory`、`init`、`import`、`plan`、`update --check` 和 `migrate --check` 只读；
 - `apply` 只写 profile 显式选择的 `managed` 目标，或显式首次认领/已有 active
@@ -15,7 +15,8 @@
 - 外部顾问按精确项目 label 和固定顾问类型绑定，核心不依赖具体 provider；
 - 可选顾问运行时用哈希账本、single-flight 和 `UNKNOWN` 对账门禁阻止重复发送；
 - 可选资源准入命令只读评估子代理压力，第一阶段仅审计、不自动阻断；
-- 可选 MCP 启动包装器按资源状态为根会话提供跨任务原子实例上限；
+- 可选 MCP 启动包装器按资源状态为显式包装的 stdio MCP 提供跨任务原子实例上限；
+- ChatGPT App code-mode host 内置的 `node_repl` 仅做只读观测，不伪装成受管租约；
 - tag 发布会生成确定性源码归档和 `SHA256SUMS`。
 
 ChatGPT Pro、需求顾问、Deep Research、浏览器登录态或任何在线 AI 服务都不是运行依赖。无法使用这些服务的用户仍可使用全部本地核心能力；在线顾问只属于可选的外部复核层，Deep Research 只属于可选的外部证据层。
@@ -56,12 +57,14 @@ MultiAgentV2 的预期会话硬上限仍为 3（一个 root 加两个子代理�
 
 ## 根会话 MCP 准入
 
-`mcp-admission` 是可选的本地启动包装器，用于限制根会话中的 `node_repl` 和
-CodeGraph。`GREEN` 最多允许两个 `node_repl` 和一个 CodeGraph，`YELLOW` 只允许
-一个 `node_repl`，`RED` 与 `UNKNOWN` 均拒绝新启动。并发决定在短时原子锁内完成，
-租约只保存服务类型、PID 和时间，不保存命令、参数、项目路径、环境或凭据。
+`mcp-admission` 是可选的本地启动包装器，只限制明确通过它启动的根会话 stdio
+`node_repl` 和 CodeGraph。`GREEN` 最多允许两个 `node_repl` 和一个 CodeGraph，
+`YELLOW` 只允许一个 `node_repl`，`RED` 与 `UNKNOWN` 均拒绝新的受管启动。并发决定
+在短时原子锁内完成，租约只保存服务类型、PID 和时间，不保存命令、参数、项目路径、
+环境或凭据。
 
-只读查看不会创建状态：
+只读查看不会创建状态；输出会分别报告 PID 租约中的受管实例，以及进程探针可用时
+观测到的总实例和未受管实例：
 
 ```sh
 ./scripts/codex-environment mcp-admission status --json
@@ -75,8 +78,11 @@ CodeGraph。`GREEN` 最多允许两个 `node_repl` 和一个 CodeGraph，`YELLOW
   --server node_repl -- your-node-repl-command
 ```
 
-死亡 PID 租约只在下一次启动时回收；包装器不终止进程、不重启 Codex，也不回收启用
-前的旧实例。资源状态在每次新启动时重新采样，不对已经运行的服务做持续重平衡。
+ChatGPT App 的 code-mode host 可直接启动内置 `node_repl`，不会经过用户配置的 stdio
+包装命令。该路径属于 `observe-only`：状态可报告它，但不能为它创建租约或执行实例
+上限。死亡 PID 租约只在下一次受管启动时回收；包装器不终止进程、不重启 Codex，
+也不回收启用前的旧实例。资源状态在每次新启动时重新采样，不对已经运行的服务做
+持续重平衡。
 详见 [ADR-0012](docs/adr/0012-bounded-root-mcp-admission.md)。
 
 ## 可选外部顾问
@@ -273,7 +279,7 @@ xdg:codex-environment
 - `manifests/`：声明产品边界、ownership、兼容范围、Skill 来源、顾问和研究边界。
 - `profiles/`：提供 fail-closed 默认 profile；个人 profile 应留在私有位置。
 - `schemas/`：定义公共 JSON 契约。
-- `migrations/`：登记 state schema 迁移；v1.7.0 当前 schema 仍为 1，无需伪造迁移。
+- `migrations/`：登记 state schema 迁移；v1.7.1 当前 schema 仍为 1，无需伪造迁移。
 - `chezmoi/`：渲染被显式选择的 portable policy，不直接接管整个目录。
 - XDG 用户源：保存用户自有完整 desired file，不属于仓库或发布产物。
 - `templates/`：提供不含个人数据的可复制请求模板。

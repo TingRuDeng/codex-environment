@@ -831,8 +831,10 @@ if codex_env_use_jq; then
     .command == "codex-environment mcp-admission" and
     .mode == "enforcing-launch-wrapper" and
     .scope == {
-      decision: "root-stdio-mcp-launch",
+      decision: "configured-root-stdio-mcp-launch",
       servers: ["node_repl", "codegraph"],
+      configured_stdio_transport: "enforced-when-wrapped",
+      chatgpt_app_code_mode_host_node_repl: "observe-only",
       requires_optional_server: true,
       automatic_codex_config_mutation: false
     } and
@@ -890,6 +892,12 @@ if codex_env_use_jq; then
       "scope"
     ]) and
     ((.properties | keys | sort) == (.required | sort)) and
+    .properties.scope.const.decision ==
+      "configured-root-stdio-mcp-launch" and
+    .properties.scope.const.configured_stdio_transport ==
+      "enforced-when-wrapped" and
+    .properties.scope.const.chatgpt_app_code_mode_host_node_repl ==
+      "observe-only" and
     .properties.scope.const.requires_optional_server == true and
     .properties.scope.const.automatic_codex_config_mutation == false and
     .properties.resource_input.const.unwrapped_process_accounting ==
@@ -1276,6 +1284,9 @@ else
     [ "$(codex_env_json_get "$ROOT/manifests/mcp-admission.json" role)" = optional-local-root-mcp-admission ] &&
     [ "$(codex_env_json_get "$ROOT/manifests/mcp-admission.json" command)" = 'codex-environment mcp-admission' ] &&
     [ "$(codex_env_json_get "$ROOT/manifests/mcp-admission.json" mode)" = enforcing-launch-wrapper ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/mcp-admission.json" scope.decision)" = configured-root-stdio-mcp-launch ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/mcp-admission.json" scope.configured_stdio_transport)" = enforced-when-wrapped ] &&
+    [ "$(codex_env_json_get "$ROOT/manifests/mcp-admission.json" scope.chatgpt_app_code_mode_host_node_repl)" = observe-only ] &&
     [ "$(codex_env_json_get "$ROOT/manifests/mcp-admission.json" scope.requires_optional_server)" = true ] &&
     [ "$(codex_env_json_get "$ROOT/manifests/mcp-admission.json" scope.automatic_codex_config_mutation)" = false ] &&
     [ "$(codex_env_json_get "$ROOT/manifests/mcp-admission.json" resource_input.swap_signal)" = diagnostic-only ] &&
@@ -1542,16 +1553,48 @@ if codex_env_use_jq; then
   ) && printf '%s\n' "$MCP_ADMISSION_STATUS" | jq -e '
     .schema_version == 1 and
     .enforcement == true and
+    .enforcement_scope == {
+      configured_stdio_launches: "wrapped-only",
+      chatgpt_app_code_mode_host_node_repl: "observe-only"
+    } and
     (.resource.state == "GREEN" or
       .resource.state == "YELLOW" or
       .resource.state == "RED" or
       .resource.state == "UNKNOWN") and
     .leases.invalid == 0 and
+    ((.observed_processes.probe_status == "available" and
+      (.observed_processes.active.node_repl | type) == "number" and
+      .observed_processes.active.node_repl >= 0 and
+      (.observed_processes.active.codegraph | type) == "number" and
+      .observed_processes.active.codegraph >= 0 and
+      (.observed_processes.unmanaged.node_repl | type) == "number" and
+      .observed_processes.unmanaged.node_repl >= 0 and
+      (.observed_processes.unmanaged.codegraph | type) == "number" and
+      .observed_processes.unmanaged.codegraph >= 0) or
+     (.observed_processes.probe_status == "unavailable" and
+      .observed_processes.active == {node_repl: null, codegraph: null} and
+      .observed_processes.unmanaged == {node_repl: null, codegraph: null})) and
     .mutation == false
   ' >/dev/null; then
     MCP_ADMISSION_RESOURCE_STATE=$(printf '%s\n' "$MCP_ADMISSION_STATUS" |
       jq -r '.resource.state')
     pass "MCP admission status is readable (resource=$MCP_ADMISSION_RESOURCE_STATE)"
+    MCP_ADMISSION_PROBE=$(printf '%s\n' "$MCP_ADMISSION_STATUS" |
+      jq -r '.observed_processes.probe_status')
+    if [ "$MCP_ADMISSION_PROBE" = available ]; then
+      MCP_ADMISSION_UNMANAGED_NODE=$(printf '%s\n' "$MCP_ADMISSION_STATUS" |
+        jq -r '.observed_processes.unmanaged.node_repl')
+      MCP_ADMISSION_UNMANAGED_CODEGRAPH=$(printf '%s\n' "$MCP_ADMISSION_STATUS" |
+        jq -r '.observed_processes.unmanaged.codegraph')
+      if [ "$MCP_ADMISSION_UNMANAGED_NODE" -gt 0 ]; then
+        warn "observed $MCP_ADMISSION_UNMANAGED_NODE node_repl process(es) outside managed leases; ChatGPT App code-mode host is observe-only"
+      fi
+      if [ "$MCP_ADMISSION_UNMANAGED_CODEGRAPH" -gt 0 ]; then
+        warn "observed $MCP_ADMISSION_UNMANAGED_CODEGRAPH CodeGraph process(es) outside managed leases"
+      fi
+    else
+      warn "MCP process observation is unavailable; configured wrapper enforcement remains active"
+    fi
     MCP_ADMISSION_STALE=$(printf '%s\n' "$MCP_ADMISSION_STATUS" |
       jq -r '.leases.stale')
     [ "$MCP_ADMISSION_STALE" -eq 0 ] ||
