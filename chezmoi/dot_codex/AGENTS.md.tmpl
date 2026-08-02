@@ -42,6 +42,17 @@
 - 行为变更执行受影响范围的最小充分测试；适用时对比修改前后行为。
 - 完成前复核 diff、敏感信息、调试残留和未验证风险。
 
+## 子代理资源预算
+
+- 默认直接处理；只有独立探索能明显节省主线程上下文或并行等待时才派子代理。
+- 会话总线程硬上限为 3，即 root 加最多两个子代理；不创建嵌套子代理。
+- 可用时在派发前读取 `codex-environment resource-admission --json`：`GREEN`
+  最多并行两个，`YELLOW` 只串行一个，`RED` 或 `UNKNOWN` 不再创建。
+- 优先继续已有子代理，不为同一问题重复派发；动态建议不能突破静态硬上限。
+- 要让默认子代理不继承 `node_repl` 与 CodeGraph MCP，用户自管 agent 配置必须为
+  每个服务保留完整 `command` 或 `url` 并设置 `enabled=false`；禁止 enabled-only
+  半配置。需要高成本工具时由 root 在明确范围内使用。
+
 ## Goal 与 Checkpoint
 
 - 只有用户明确要求 Goal 时才创建 Goal。

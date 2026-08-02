@@ -33,6 +33,12 @@ Read-only commands:
   migrate    inspect local state-schema compatibility without writing
   doctor     validate the environment contract
   audit      validate the contract and Skill provenance
+  resource-admission
+             report an audit-only subagent resource recommendation
+
+Optional local runtime commands:
+  mcp-admission
+             inspect or gate an optional root stdio MCP server launch
 
 Optional advisor reliability commands:
   advisor-runtime
@@ -88,6 +94,12 @@ case "$COMMAND" in
     ;;
   advisor-runtime)
     exec "$CODEX_ENV_SCRIPT_DIR/advisor-runtime" "$@"
+    ;;
+  resource-admission)
+    exec "$CODEX_ENV_SCRIPT_DIR/resource-admission" "$@"
+    ;;
+  mcp-admission)
+    exec "$CODEX_ENV_SCRIPT_DIR/mcp-admission" "$@"
     ;;
   version)
     ROOT=$(CDPATH= cd -P -- "$CODEX_ENV_SCRIPT_DIR/.." && pwd)

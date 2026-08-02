@@ -1,8 +1,8 @@
 {
   "$schema": "../schemas/compatibility.schema.json",
   "schema_version": 1,
-  "tool_version": "1.6.1",
-  "contract_version": "1.6.1",
+  "tool_version": "1.7.0",
+  "contract_version": "1.7.0",
   "state_schema": {
     "minimum": 1,
     "current": 1,

@@ -1,0 +1,441 @@
+#!/bin/sh
+set -eu
+
+CODEX_ENV_SCRIPT_DIR=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd)
+export CODEX_ENV_SCRIPT_DIR
+. "$CODEX_ENV_SCRIPT_DIR/lib/common.sh"
+. "$CODEX_ENV_SCRIPT_DIR/lib/transaction.sh"
+
+MCP_STATE_ROOT=$(codex_env_state_dir)
+MCP_RUNTIME_ROOT="$MCP_STATE_ROOT/mcp-admission"
+MCP_LEASES_DIR="$MCP_RUNTIME_ROOT/leases"
+MCP_LOCK_DIR="$MCP_RUNTIME_ROOT/lock"
+MCP_TMP=$(mktemp -d "${TMPDIR:-/tmp}/codex-environment-mcp.XXXXXX") ||
+  codex_env_die "unable to create MCP admission temporary directory"
+MCP_LOCK_HELD=false
+
+mcp_release_lock() {
+  if [ "$MCP_LOCK_HELD" = true ]; then
+    rm -f "$MCP_LOCK_DIR/owner.json"
+    rmdir "$MCP_LOCK_DIR" 2>/dev/null || :
+    MCP_LOCK_HELD=false
+  fi
+}
+
+mcp_cleanup() {
+  mcp_cleanup_status=$?
+  trap - 0 HUP INT TERM
+  mcp_release_lock
+  rm -rf "$MCP_TMP"
+  exit "$mcp_cleanup_status"
+}
+
+trap mcp_cleanup 0
+trap 'exit 130' HUP INT TERM
+
+mcp_usage() {
+  cat <<'EOF'
+Usage:
+  scripts/mcp-admission status [--json]
+  scripts/mcp-admission run --server node_repl|codegraph -- COMMAND [ARG...]
+
+status is read-only. run enforces the current resource state and per-server
+lease limit before replacing itself with the configured optional MCP server.
+EOF
+}
+
+mcp_usage_error() {
+  printf 'ERROR: %s\n' "$*" >&2
+  mcp_usage >&2
+  exit 64
+}
+
+mcp_deny() {
+  mcp_deny_reason=$1
+  mcp_deny_server=${2:-none}
+  mcp_deny_state=${3:-UNKNOWN}
+  printf \
+    'MCP-ADMISSION denied server=%s state=%s reason=%s exit=75\n' \
+    "$mcp_deny_server" "$mcp_deny_state" "$mcp_deny_reason" >&2
+  exit 75
+}
+
+mcp_load_resource_report() {
+  MCP_RESOURCE_REPORT=$(
+    "$CODEX_ENV_SCRIPT_DIR/resource-admission" --json
+  ) || return 1
+  printf '%s\n' "$MCP_RESOURCE_REPORT" | jq -e '
+    .schema_version == 1 and
+    .mode == "audit-only" and
+    .enforcement == false and
+    (.state == "GREEN" or
+      .state == "YELLOW" or
+      .state == "RED" or
+      .state == "UNKNOWN") and
+    (.reasons | type == "array")
+  ' >/dev/null || return 1
+  MCP_RESOURCE_STATE=$(printf '%s\n' "$MCP_RESOURCE_REPORT" |
+    jq -r '.state') || return 1
+}
+
+mcp_set_limits() {
+  case "$MCP_RESOURCE_STATE" in
+    GREEN)
+      MCP_NODE_REPL_LIMIT=2
+      MCP_CODEGRAPH_LIMIT=1
+      ;;
+    YELLOW)
+      MCP_NODE_REPL_LIMIT=1
+      MCP_CODEGRAPH_LIMIT=0
+      ;;
+    RED | UNKNOWN)
+      MCP_NODE_REPL_LIMIT=0
+      MCP_CODEGRAPH_LIMIT=0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+mcp_reset_lease_counts() {
+  MCP_ACTIVE_NODE_REPL=0
+  MCP_ACTIVE_CODEGRAPH=0
+  MCP_STALE_LEASES=0
+  MCP_INVALID_LEASES=0
+  MCP_STATE_STATUS=absent
+}
+
+mcp_scan_leases() {
+  mcp_scan_prune=$1
+  mcp_reset_lease_counts
+  : >"$MCP_TMP/stale-leases"
+
+  if [ ! -e "$MCP_RUNTIME_ROOT" ] && [ ! -L "$MCP_RUNTIME_ROOT" ]; then
+    return 0
+  fi
+  if [ ! -d "$MCP_RUNTIME_ROOT" ] || [ -L "$MCP_RUNTIME_ROOT" ]; then
+    MCP_STATE_STATUS=unsafe
+    MCP_INVALID_LEASES=1
+    return 1
+  fi
+  if [ ! -e "$MCP_LEASES_DIR" ] && [ ! -L "$MCP_LEASES_DIR" ]; then
+    MCP_STATE_STATUS=ready
+    return 0
+  fi
+  if [ ! -d "$MCP_LEASES_DIR" ] || [ -L "$MCP_LEASES_DIR" ]; then
+    MCP_STATE_STATUS=unsafe
+    MCP_INVALID_LEASES=1
+    return 1
+  fi
+  MCP_STATE_STATUS=ready
+
+  for mcp_lease_file in "$MCP_LEASES_DIR"/*; do
+    if [ ! -e "$mcp_lease_file" ] && [ ! -L "$mcp_lease_file" ]; then
+      continue
+    fi
+    mcp_lease_name=${mcp_lease_file##*/}
+    case "$mcp_lease_name" in
+      lease-*.json)
+        mcp_lease_pid=${mcp_lease_name#lease-}
+        mcp_lease_pid=${mcp_lease_pid%.json}
+        ;;
+      *)
+        MCP_INVALID_LEASES=$((MCP_INVALID_LEASES + 1))
+        continue
+        ;;
+    esac
+    printf '%s\n' "$mcp_lease_pid" |
+      grep -E '^[1-9][0-9]*$' >/dev/null 2>&1 || {
+        MCP_INVALID_LEASES=$((MCP_INVALID_LEASES + 1))
+        continue
+      }
+    if [ ! -f "$mcp_lease_file" ] || [ -L "$mcp_lease_file" ]; then
+      MCP_INVALID_LEASES=$((MCP_INVALID_LEASES + 1))
+      continue
+    fi
+    mcp_lease_mode=$(codex_env_file_mode "$mcp_lease_file") || {
+      MCP_INVALID_LEASES=$((MCP_INVALID_LEASES + 1))
+      continue
+    }
+    codex_env_mode_is_private_source_file "$mcp_lease_mode" || {
+      MCP_INVALID_LEASES=$((MCP_INVALID_LEASES + 1))
+      continue
+    }
+    if ! jq -e --argjson expected_pid "$mcp_lease_pid" '
+      .schema_version == 1 and
+      (.server == "node_repl" or .server == "codegraph") and
+      .pid == $expected_pid and
+      (.created_at | type == "string" and
+        test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")) and
+      ((keys | sort) == ["created_at", "pid", "schema_version", "server"])
+    ' "$mcp_lease_file" >/dev/null 2>&1; then
+      MCP_INVALID_LEASES=$((MCP_INVALID_LEASES + 1))
+      continue
+    fi
+    mcp_lease_server=$(jq -r '.server' "$mcp_lease_file") || {
+      MCP_INVALID_LEASES=$((MCP_INVALID_LEASES + 1))
+      continue
+    }
+    if kill -0 "$mcp_lease_pid" 2>/dev/null; then
+      case "$mcp_lease_server" in
+        node_repl)
+          MCP_ACTIVE_NODE_REPL=$((MCP_ACTIVE_NODE_REPL + 1))
+          ;;
+        codegraph)
+          MCP_ACTIVE_CODEGRAPH=$((MCP_ACTIVE_CODEGRAPH + 1))
+          ;;
+      esac
+    else
+      MCP_STALE_LEASES=$((MCP_STALE_LEASES + 1))
+      printf '%s\n' "$mcp_lease_file" >>"$MCP_TMP/stale-leases"
+    fi
+  done
+
+  [ "$MCP_INVALID_LEASES" -eq 0 ] || return 1
+  if [ "$mcp_scan_prune" = true ]; then
+    while IFS= read -r mcp_stale_file; do
+      [ -n "$mcp_stale_file" ] || continue
+      rm -f "$mcp_stale_file" || return 1
+    done <"$MCP_TMP/stale-leases"
+    MCP_STALE_LEASES=0
+  fi
+}
+
+mcp_prepare_runtime_state() {
+  umask 077
+  mcp_prepare_attempt=0
+  while ! codex_env_prepare_state_subdir \
+    "mcp-admission/leases" 2>/dev/null; do
+    mcp_prepare_attempt=$((mcp_prepare_attempt + 1))
+    [ "$mcp_prepare_attempt" -lt 20 ] || return 1
+    sleep 0.05
+  done
+  [ -d "$MCP_RUNTIME_ROOT" ] && [ ! -L "$MCP_RUNTIME_ROOT" ] || return 1
+  [ -d "$MCP_LEASES_DIR" ] && [ ! -L "$MCP_LEASES_DIR" ] || return 1
+  chmod 700 "$MCP_RUNTIME_ROOT" "$MCP_LEASES_DIR" || return 1
+}
+
+mcp_lock_owner_is_dead() {
+  [ -d "$MCP_LOCK_DIR" ] && [ ! -L "$MCP_LOCK_DIR" ] || return 1
+  [ -f "$MCP_LOCK_DIR/owner.json" ] &&
+    [ ! -L "$MCP_LOCK_DIR/owner.json" ] || return 1
+  mcp_lock_pid=$(jq -r '
+    if .schema_version == 1 and
+      (.pid | type == "number" and . >= 1 and floor == .) and
+      ((keys | sort) == ["acquired_at", "pid", "schema_version"])
+    then .pid else empty end
+  ' "$MCP_LOCK_DIR/owner.json" 2>/dev/null) || return 1
+  [ -n "$mcp_lock_pid" ] || return 1
+  ! kill -0 "$mcp_lock_pid" 2>/dev/null
+}
+
+mcp_recover_dead_lock() {
+  mcp_lock_owner_is_dead || return 1
+  rm -f "$MCP_LOCK_DIR/owner.json" || return 1
+  rmdir "$MCP_LOCK_DIR" 2>/dev/null
+}
+
+mcp_acquire_lock() {
+  mcp_lock_attempt=0
+  while ! mkdir "$MCP_LOCK_DIR" 2>/dev/null; do
+    if mcp_recover_dead_lock; then
+      continue
+    fi
+    mcp_lock_attempt=$((mcp_lock_attempt + 1))
+    [ "$mcp_lock_attempt" -lt 20 ] || return 1
+    sleep 0.05
+  done
+  MCP_LOCK_HELD=true
+  chmod 700 "$MCP_LOCK_DIR" || return 1
+  jq -n \
+    --argjson pid "$$" \
+    --arg acquired_at "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" '
+      {
+        schema_version: 1,
+        pid: $pid,
+        acquired_at: $acquired_at
+      }
+    ' >"$MCP_TMP/lock-owner.json" || return 1
+  codex_env_atomic_json_write \
+    "$MCP_TMP/lock-owner.json" "$MCP_LOCK_DIR/owner.json"
+}
+
+mcp_write_lease() {
+  mcp_write_server=$1
+  mcp_write_target="$MCP_LEASES_DIR/lease-$$.json"
+  [ ! -e "$mcp_write_target" ] && [ ! -L "$mcp_write_target" ] || return 1
+  jq -n \
+    --arg server "$mcp_write_server" \
+    --argjson pid "$$" \
+    --arg created_at "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" '
+      {
+        schema_version: 1,
+        server: $server,
+        pid: $pid,
+        created_at: $created_at
+      }
+    ' >"$MCP_TMP/lease.json" || return 1
+  codex_env_atomic_json_write "$MCP_TMP/lease.json" "$mcp_write_target"
+}
+
+mcp_print_status() {
+  mcp_status_format=$1
+  mcp_status_exit=0
+  mcp_load_resource_report ||
+    mcp_deny invalid-resource-report none UNKNOWN
+  mcp_set_limits || mcp_deny invalid-resource-state none UNKNOWN
+  mcp_scan_leases false || mcp_status_exit=1
+  MCP_LOCK_PRESENT=false
+  if [ -e "$MCP_LOCK_DIR" ] || [ -L "$MCP_LOCK_DIR" ]; then
+    if [ -d "$MCP_LOCK_DIR" ] && [ ! -L "$MCP_LOCK_DIR" ]; then
+      MCP_LOCK_PRESENT=true
+    else
+      MCP_STATE_STATUS=unsafe
+      MCP_INVALID_LEASES=$((MCP_INVALID_LEASES + 1))
+      mcp_status_exit=1
+    fi
+  fi
+  MCP_RESOURCE_REASONS=$(printf '%s\n' "$MCP_RESOURCE_REPORT" |
+    jq -c '.reasons')
+  MCP_STATUS_JSON=$(jq -cn \
+    --arg resource_state "$MCP_RESOURCE_STATE" \
+    --argjson resource_reasons "$MCP_RESOURCE_REASONS" \
+    --arg state_status "$MCP_STATE_STATUS" \
+    --argjson lock_present "$MCP_LOCK_PRESENT" \
+    --argjson node_limit "$MCP_NODE_REPL_LIMIT" \
+    --argjson codegraph_limit "$MCP_CODEGRAPH_LIMIT" \
+    --argjson node_active "$MCP_ACTIVE_NODE_REPL" \
+    --argjson codegraph_active "$MCP_ACTIVE_CODEGRAPH" \
+    --argjson stale "$MCP_STALE_LEASES" \
+    --argjson invalid "$MCP_INVALID_LEASES" '
+      {
+        schema_version: 1,
+        role: "optional-local-root-mcp-admission-status",
+        mode: "enforcing-launch-wrapper",
+        enforcement: true,
+        resource: {
+          state: $resource_state,
+          reasons: $resource_reasons
+        },
+        limits: {
+          node_repl: $node_limit,
+          codegraph: $codegraph_limit
+        },
+        leases: {
+          state_reference: "xdg:codex-environment/mcp-admission",
+          storage_status: $state_status,
+          lock_present: $lock_present,
+          active: {
+            node_repl: $node_active,
+            codegraph: $codegraph_active
+          },
+          stale: $stale,
+          invalid: $invalid
+        },
+        mutation: false
+      }
+    ')
+  if [ "$mcp_status_format" = json ]; then
+    printf '%s\n' "$MCP_STATUS_JSON"
+  else
+    printf \
+      'MCP-ADMISSION state=%s node_repl=%s/%s codegraph=%s/%s storage=%s stale=%s invalid=%s\n' \
+      "$MCP_RESOURCE_STATE" \
+      "$MCP_ACTIVE_NODE_REPL" "$MCP_NODE_REPL_LIMIT" \
+      "$MCP_ACTIVE_CODEGRAPH" "$MCP_CODEGRAPH_LIMIT" \
+      "$MCP_STATE_STATUS" "$MCP_STALE_LEASES" "$MCP_INVALID_LEASES"
+  fi
+  return "$mcp_status_exit"
+}
+
+mcp_run() {
+  MCP_SERVER=
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --server)
+        [ "$#" -ge 2 ] || mcp_usage_error "--server requires a value"
+        MCP_SERVER=$2
+        shift 2
+        ;;
+      --)
+        shift
+        break
+        ;;
+      *)
+        mcp_usage_error "unknown run option: $1"
+        ;;
+    esac
+  done
+  case "$MCP_SERVER" in
+    node_repl | codegraph)
+      ;;
+    *)
+      mcp_usage_error "--server must be node_repl or codegraph"
+      ;;
+  esac
+  [ "$#" -gt 0 ] || mcp_usage_error "run requires a backend command after --"
+  codex_env_use_jq || mcp_deny jq-unavailable "$MCP_SERVER" UNKNOWN
+  mcp_prepare_runtime_state ||
+    mcp_deny unsafe-runtime-state "$MCP_SERVER" UNKNOWN
+  mcp_acquire_lock || mcp_deny admission-lock-unavailable "$MCP_SERVER" UNKNOWN
+  mcp_load_resource_report ||
+    mcp_deny invalid-resource-report "$MCP_SERVER" UNKNOWN
+  mcp_set_limits || mcp_deny invalid-resource-state "$MCP_SERVER" UNKNOWN
+  mcp_scan_leases true ||
+    mcp_deny invalid-lease-state "$MCP_SERVER" "$MCP_RESOURCE_STATE"
+
+  case "$MCP_SERVER" in
+    node_repl)
+      MCP_SERVER_LIMIT=$MCP_NODE_REPL_LIMIT
+      MCP_SERVER_ACTIVE=$MCP_ACTIVE_NODE_REPL
+      ;;
+    codegraph)
+      MCP_SERVER_LIMIT=$MCP_CODEGRAPH_LIMIT
+      MCP_SERVER_ACTIVE=$MCP_ACTIVE_CODEGRAPH
+      ;;
+  esac
+  [ "$MCP_SERVER_LIMIT" -gt 0 ] ||
+    mcp_deny resource-state-disallows-server \
+      "$MCP_SERVER" "$MCP_RESOURCE_STATE"
+  [ "$MCP_SERVER_ACTIVE" -lt "$MCP_SERVER_LIMIT" ] ||
+    mcp_deny server-instance-limit-reached \
+      "$MCP_SERVER" "$MCP_RESOURCE_STATE"
+  mcp_write_lease "$MCP_SERVER" ||
+    mcp_deny unable-to-record-lease "$MCP_SERVER" "$MCP_RESOURCE_STATE"
+
+  mcp_release_lock
+  rm -rf "$MCP_TMP"
+  trap - 0 HUP INT TERM
+  exec "$@"
+}
+
+MCP_COMMAND=${1:-status}
+[ "$#" -eq 0 ] || shift
+case "$MCP_COMMAND" in
+  status)
+    MCP_STATUS_FORMAT=human
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --json)
+          MCP_STATUS_FORMAT=json
+          shift
+          ;;
+        *)
+          mcp_usage_error "unknown status option: $1"
+          ;;
+      esac
+    done
+    codex_env_use_jq || mcp_deny jq-unavailable none UNKNOWN
+    mcp_print_status "$MCP_STATUS_FORMAT"
+    ;;
+  run)
+    mcp_run "$@"
+    ;;
+  help | --help | -h)
+    mcp_usage
+    ;;
+  *)
+    mcp_usage_error "unknown command: $MCP_COMMAND"
+    ;;
+esac

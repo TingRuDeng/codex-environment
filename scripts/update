@@ -46,11 +46,15 @@ validate_release_tree() {
     docs/architecture.md \
     docs/releases.md \
     docs/adr/0010-managed-section-ownership-proof-v2.md \
+    docs/adr/0011-audit-only-resource-admission.md \
+    docs/adr/0012-bounded-root-mcp-admission.md \
     manifests/environment.json \
     manifests/compatibility.json \
     manifests/research.json \
     manifests/advisor.json \
     manifests/advisor-runtime.json \
+    manifests/resource-admission.json \
+    manifests/mcp-admission.json \
     manifests/skills.json \
     migrations/registry.json \
     profiles/default.json \
@@ -68,6 +72,9 @@ validate_release_tree() {
     schemas/advisor-contract.schema.json \
     schemas/advisor-runtime.schema.json \
     schemas/advisor-request-state.schema.json \
+    schemas/resource-admission-contract.schema.json \
+    schemas/mcp-admission-contract.schema.json \
+    schemas/mcp-admission-lease.schema.json \
     schemas/migration-registry.schema.json \
     schemas/update-report.schema.json \
     schemas/migration-report.schema.json \
@@ -87,6 +94,8 @@ validate_release_tree() {
     scripts/release-check \
     scripts/release-smoke \
     scripts/advisor-runtime \
+    scripts/resource-admission \
+    scripts/mcp-admission \
     scripts/lib/common.sh \
     scripts/lib/transaction.sh \
     scripts/lib/managed-section.sh \
@@ -94,6 +103,7 @@ validate_release_tree() {
     chezmoi/.chezmoidata.json \
     chezmoi/.chezmoiignore \
     chezmoi/dot_codex/AGENTS.md.tmpl \
+    chezmoi/dot_codex/agents/default.toml.tmpl \
     templates/deep-research-request.md \
     templates/advisory-request.md; do
     [ -f "$release_root/$release_file" ] &&
@@ -107,7 +117,7 @@ validate_release_tree() {
         ;;
     esac
     case "$release_file" in
-      VERSION | Brewfile | docs/* | templates/* | scripts/* | scripts/lib/* | chezmoi/.chezmoiignore | chezmoi/dot_codex/AGENTS.md.tmpl)
+      VERSION | Brewfile | docs/* | templates/* | scripts/* | scripts/lib/* | chezmoi/.chezmoiignore | chezmoi/dot_codex/*)
         ;;
       *)
         codex_env_json_lint \
@@ -722,6 +732,185 @@ validate_release_tree() {
     (.["$defs"].error.properties | has("message") | not)
   ' "$release_root/schemas/advisor-request-state.schema.json" >/dev/null ||
     return 1
+  jq -e \
+    --arg version "$release_version" '
+      .schema_version == 1 and
+      .contract_version == $version and
+      .role == "optional-local-subagent-resource-admission" and
+      .command == "codex-environment resource-admission" and
+      .mode == "audit-only" and
+      .scope == {
+        decision: "additional-subagent-spawn",
+        hard_session_thread_cap: 3,
+        max_root_children: 2,
+        nested_subagents: false,
+        default_agent_mcp_overrides_require_complete_transport: true,
+        default_agent_disabled_mcp_servers: ["node_repl", "codegraph"]
+      } and
+      .signals.required == [
+        "memory-free-percent",
+        "one-minute-load",
+        "logical-cpu-count"
+      ] and
+      .signals.optional == [
+        "swap-to-physical-percent",
+        "high-cost-mcp-process-count"
+      ] and
+      .thresholds.memory_free_percent == {
+        yellow_below: 25,
+        red_below: 15
+      } and
+      .thresholds.normalized_load == {
+        yellow_at_or_above: 0.7,
+        red_at_or_above: 1.0
+      } and
+      .thresholds.swap_to_physical_percent == {
+        diagnostic_high_at_or_above: 25,
+        diagnostic_very_high_at_or_above: 50,
+        affects_state: false
+      } and
+      .thresholds.high_cost_mcp_processes == {
+        yellow_at_or_above: 6,
+        red_at_or_above: 12
+      } and
+      .states.GREEN.max_additional_subagents == 2 and
+      .states.YELLOW.max_additional_subagents == 1 and
+      .states.RED.max_additional_subagents == 0 and
+      .states.UNKNOWN.max_additional_subagents == 0 and
+      .hook == {
+        event: "PreToolUse",
+        matcher: "^(spawn_agent|Agent)$",
+        effect: "additional-context-only",
+        permission_decision_emitted: false
+      } and
+      .runtime == {
+        platform: "darwin",
+        network_access: false,
+        writes_local_state: false,
+        kills_processes: false,
+        restarts_services: false,
+        enforces_hook_decision: false,
+        persists_hysteresis_or_leases: false
+      }
+    ' "$release_root/manifests/resource-admission.json" >/dev/null ||
+    return 1
+  jq -e '
+    .type == "object" and
+    .additionalProperties == false and
+    .properties.schema_version.const == 1 and
+    .properties.role.const ==
+      "optional-local-subagent-resource-admission" and
+    .properties.mode.const == "audit-only" and
+    .["$defs"].scope.properties.hard_session_thread_cap.const == 3 and
+    .["$defs"].scope.properties.max_root_children.const == 2 and
+    .["$defs"].scope.properties.default_agent_mcp_overrides_require_complete_transport.const == true and
+    .["$defs"].thresholds.properties.swap_to_physical_percent.const.affects_state == false and
+    .["$defs"].hook.properties.permission_decision_emitted.const == false and
+    .["$defs"].runtime.properties.network_access.const == false and
+    .["$defs"].runtime.properties.writes_local_state.const == false and
+    .["$defs"].runtime.properties.enforces_hook_decision.const == false
+  ' "$release_root/schemas/resource-admission-contract.schema.json" \
+    >/dev/null || return 1
+  jq -e \
+    --arg version "$release_version" '
+      .schema_version == 1 and
+      .contract_version == $version and
+      .role == "optional-local-root-mcp-admission" and
+      .command == "codex-environment mcp-admission" and
+      .mode == "enforcing-launch-wrapper" and
+      .scope == {
+        decision: "root-stdio-mcp-launch",
+        servers: ["node_repl", "codegraph"],
+        requires_optional_server: true,
+        automatic_codex_config_mutation: false
+      } and
+      .resource_input == {
+        command: "codex-environment resource-admission --json",
+        swap_signal: "diagnostic-only",
+        unwrapped_process_accounting: "when-process-probe-available"
+      } and
+      .limits == {
+        GREEN: {node_repl: 2, codegraph: 1},
+        YELLOW: {node_repl: 1, codegraph: 0},
+        RED: {node_repl: 0, codegraph: 0},
+        UNKNOWN: {node_repl: 0, codegraph: 0}
+      } and
+      .leases == {
+        state_reference: "xdg:codex-environment/mcp-admission",
+        schema: "schemas/mcp-admission-lease.schema.json",
+        atomic_lock: "mkdir",
+        lock_wait_milliseconds: 1000,
+        identity: "process-pid",
+        dead_pid_policy: "prune-on-next-launch",
+        malformed_policy: "deny",
+        stored_fields: ["schema_version", "server", "pid", "created_at"],
+        stores_command_or_args: false,
+        stores_project_path: false,
+        stores_environment: false
+      } and
+      .runtime == {
+        platform: "darwin",
+        network_access: false,
+        writes_local_state: true,
+        status_is_read_only: true,
+        kills_processes: false,
+        restarts_services: false,
+        denial_visible: true,
+        denial_exit_code: 75,
+        backend_exec_replaces_wrapper: true
+      }
+    ' "$release_root/manifests/mcp-admission.json" >/dev/null ||
+    return 1
+  jq -e '
+    .type == "object" and
+    .additionalProperties == false and
+    .properties.schema_version.const == 1 and
+    .properties.role.const == "optional-local-root-mcp-admission" and
+    .properties.mode.const == "enforcing-launch-wrapper" and
+    ((.required | sort) == [
+      "$schema",
+      "command",
+      "contract_version",
+      "leases",
+      "limits",
+      "mode",
+      "resource_input",
+      "role",
+      "runtime",
+      "schema_version",
+      "scope"
+    ]) and
+    ((.properties | keys | sort) == (.required | sort)) and
+    .properties.scope.const.requires_optional_server == true and
+    .properties.scope.const.automatic_codex_config_mutation == false and
+    .properties.resource_input.const.swap_signal == "diagnostic-only" and
+    .properties.resource_input.const.unwrapped_process_accounting ==
+      "when-process-probe-available" and
+    .properties.runtime.const.network_access == false and
+    .properties.runtime.const.kills_processes == false and
+    .properties.runtime.const.restarts_services == false and
+    .properties.runtime.const.denial_exit_code == 75
+  ' "$release_root/schemas/mcp-admission-contract.schema.json" >/dev/null ||
+    return 1
+  jq -e '
+    .type == "object" and
+    .additionalProperties == false and
+    .properties.schema_version.const == 1 and
+    .properties.server.enum == ["node_repl", "codegraph"] and
+    ((.properties | keys | sort) == [
+      "created_at",
+      "pid",
+      "schema_version",
+      "server"
+    ]) and
+    ((.required | sort) == [
+      "created_at",
+      "pid",
+      "schema_version",
+      "server"
+    ])
+  ' "$release_root/schemas/mcp-admission-lease.schema.json" >/dev/null ||
+    return 1
   release_contract=$(
     jq -r '.contract_version' "$release_root/manifests/environment.json"
   ) || return 1
@@ -841,11 +1030,15 @@ for release_side in current candidate; do
     docs/architecture.md \
     docs/releases.md \
     docs/adr/0010-managed-section-ownership-proof-v2.md \
+    docs/adr/0011-audit-only-resource-admission.md \
+    docs/adr/0012-bounded-root-mcp-admission.md \
     manifests/environment.json \
     manifests/compatibility.json \
     manifests/research.json \
     manifests/advisor.json \
     manifests/advisor-runtime.json \
+    manifests/resource-admission.json \
+    manifests/mcp-admission.json \
     manifests/skills.json \
     migrations/registry.json \
     profiles/default.json \
@@ -863,6 +1056,9 @@ for release_side in current candidate; do
     schemas/advisor-contract.schema.json \
     schemas/advisor-runtime.schema.json \
     schemas/advisor-request-state.schema.json \
+    schemas/resource-admission-contract.schema.json \
+    schemas/mcp-admission-contract.schema.json \
+    schemas/mcp-admission-lease.schema.json \
     schemas/migration-registry.schema.json \
     schemas/update-report.schema.json \
     schemas/migration-report.schema.json \
@@ -882,6 +1078,8 @@ for release_side in current candidate; do
     scripts/release-check \
     scripts/release-smoke \
     scripts/advisor-runtime \
+    scripts/resource-admission \
+    scripts/mcp-admission \
     scripts/lib/common.sh \
     scripts/lib/transaction.sh \
     scripts/lib/managed-section.sh \
@@ -889,6 +1087,7 @@ for release_side in current candidate; do
     chezmoi/.chezmoidata.json \
     chezmoi/.chezmoiignore \
     chezmoi/dot_codex/AGENTS.md.tmpl \
+    chezmoi/dot_codex/agents/default.toml.tmpl \
     templates/deep-research-request.md \
     templates/advisory-request.md; do
     release_digest=$(codex_env_sha256_file "$release_root/$release_file") ||

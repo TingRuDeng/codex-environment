@@ -119,7 +119,9 @@ fi
 for required_command in \
   scripts/codex-environment \
   scripts/bootstrap \
-  scripts/doctor; do
+  scripts/doctor \
+  scripts/resource-admission \
+  scripts/mcp-admission; do
   [ -f "$PACKAGE_ROOT/$required_command" ] &&
     [ ! -L "$PACKAGE_ROOT/$required_command" ] &&
     [ -x "$PACKAGE_ROOT/$required_command" ] ||
@@ -130,8 +132,16 @@ done
 for required_payload in \
   docs/architecture.md \
   docs/adr/0010-managed-section-ownership-proof-v2.md \
+  docs/adr/0011-audit-only-resource-admission.md \
+  docs/adr/0012-bounded-root-mcp-admission.md \
+  chezmoi/dot_codex/agents/default.toml.tmpl \
+  manifests/resource-admission.json \
+  manifests/mcp-admission.json \
   schemas/backup-manifest-v2.schema.json \
   schemas/managed-section-ownership-v2.schema.json \
+  schemas/resource-admission-contract.schema.json \
+  schemas/mcp-admission-contract.schema.json \
+  schemas/mcp-admission-lease.schema.json \
   scripts/lib/ownership-proof.sh; do
   [ -f "$PACKAGE_ROOT/$required_payload" ] &&
     [ ! -L "$PACKAGE_ROOT/$required_payload" ] ||
@@ -201,6 +211,43 @@ grep -Fqx 'Usage: scripts/codex-environment COMMAND [OPTIONS]' \
 
 run_smoke_command \
   bootstrap-dry-run "$PACKAGE_ROOT/scripts/bootstrap" --dry-run
+run_smoke_command \
+  resource-admission env \
+  CODEX_ENV_ADMISSION_TEST_MODE=1 \
+  CODEX_ENV_ADMISSION_TEST_MEMORY_FREE_PERCENT=50 \
+  CODEX_ENV_ADMISSION_TEST_LOAD_1=2 \
+  CODEX_ENV_ADMISSION_TEST_CPU_COUNT=10 \
+  CODEX_ENV_ADMISSION_TEST_SWAP_TO_PHYSICAL_PERCENT=0 \
+  CODEX_ENV_ADMISSION_TEST_HIGH_COST_MCP_PROCESSES=0 \
+  "$PACKAGE_ROOT/scripts/resource-admission" --json
+jq -e '
+  .mode == "audit-only" and
+  .enforcement == false and
+  .state == "GREEN" and
+  .admission.max_additional_subagents == 2
+' "$SMOKE_LOG_DIR/resource-admission.log" >/dev/null ||
+  codex_env_die "release smoke resource admission output is invalid"
+run_smoke_command \
+  mcp-admission-status env \
+  CODEX_ENV_ADMISSION_TEST_MODE=1 \
+  CODEX_ENV_ADMISSION_TEST_MEMORY_FREE_PERCENT=50 \
+  CODEX_ENV_ADMISSION_TEST_LOAD_1=2 \
+  CODEX_ENV_ADMISSION_TEST_CPU_COUNT=10 \
+  CODEX_ENV_ADMISSION_TEST_SWAP_TO_PHYSICAL_PERCENT=0 \
+  CODEX_ENV_ADMISSION_TEST_HIGH_COST_MCP_PROCESSES=0 \
+  "$PACKAGE_ROOT/scripts/codex-environment" mcp-admission status --json
+jq -e '
+  .mode == "enforcing-launch-wrapper" and
+  .enforcement == true and
+  .resource.state == "GREEN" and
+  .limits == {node_repl: 2, codegraph: 1} and
+  .leases.storage_status == "absent" and
+  .leases.active == {node_repl: 0, codegraph: 0} and
+  .leases.stale == 0 and
+  .leases.invalid == 0 and
+  .mutation == false
+' "$SMOKE_LOG_DIR/mcp-admission-status.log" >/dev/null ||
+  codex_env_die "release smoke MCP admission status is invalid"
 run_smoke_command doctor "$PACKAGE_ROOT/scripts/doctor"
 
 printf 'RELEASE-SMOKE passed version=%s\n' "$VERSION"

@@ -1,0 +1,69 @@
+{
+  "$schema": "../schemas/mcp-admission-contract.schema.json",
+  "schema_version": 1,
+  "contract_version": "1.7.0",
+  "role": "optional-local-root-mcp-admission",
+  "command": "codex-environment mcp-admission",
+  "mode": "enforcing-launch-wrapper",
+  "scope": {
+    "decision": "root-stdio-mcp-launch",
+    "servers": [
+      "node_repl",
+      "codegraph"
+    ],
+    "requires_optional_server": true,
+    "automatic_codex_config_mutation": false
+  },
+  "resource_input": {
+    "command": "codex-environment resource-admission --json",
+    "swap_signal": "diagnostic-only",
+    "unwrapped_process_accounting": "when-process-probe-available"
+  },
+  "limits": {
+    "GREEN": {
+      "node_repl": 2,
+      "codegraph": 1
+    },
+    "YELLOW": {
+      "node_repl": 1,
+      "codegraph": 0
+    },
+    "RED": {
+      "node_repl": 0,
+      "codegraph": 0
+    },
+    "UNKNOWN": {
+      "node_repl": 0,
+      "codegraph": 0
+    }
+  },
+  "leases": {
+    "state_reference": "xdg:codex-environment/mcp-admission",
+    "schema": "schemas/mcp-admission-lease.schema.json",
+    "atomic_lock": "mkdir",
+    "lock_wait_milliseconds": 1000,
+    "identity": "process-pid",
+    "dead_pid_policy": "prune-on-next-launch",
+    "malformed_policy": "deny",
+    "stored_fields": [
+      "schema_version",
+      "server",
+      "pid",
+      "created_at"
+    ],
+    "stores_command_or_args": false,
+    "stores_project_path": false,
+    "stores_environment": false
+  },
+  "runtime": {
+    "platform": "darwin",
+    "network_access": false,
+    "writes_local_state": true,
+    "status_is_read_only": true,
+    "kills_processes": false,
+    "restarts_services": false,
+    "denial_visible": true,
+    "denial_exit_code": 75,
+    "backend_exec_replaces_wrapper": true
+  }
+}

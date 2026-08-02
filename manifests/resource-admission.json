@@ -1,0 +1,82 @@
+{
+  "$schema": "../schemas/resource-admission-contract.schema.json",
+  "schema_version": 1,
+  "contract_version": "1.7.0",
+  "role": "optional-local-subagent-resource-admission",
+  "command": "codex-environment resource-admission",
+  "mode": "audit-only",
+  "scope": {
+    "decision": "additional-subagent-spawn",
+    "hard_session_thread_cap": 3,
+    "max_root_children": 2,
+    "nested_subagents": false,
+    "default_agent_mcp_overrides_require_complete_transport": true,
+    "default_agent_disabled_mcp_servers": [
+      "node_repl",
+      "codegraph"
+    ]
+  },
+  "signals": {
+    "required": [
+      "memory-free-percent",
+      "one-minute-load",
+      "logical-cpu-count"
+    ],
+    "optional": [
+      "swap-to-physical-percent",
+      "high-cost-mcp-process-count"
+    ]
+  },
+  "thresholds": {
+    "memory_free_percent": {
+      "yellow_below": 25,
+      "red_below": 15
+    },
+    "normalized_load": {
+      "yellow_at_or_above": 0.7,
+      "red_at_or_above": 1.0
+    },
+    "swap_to_physical_percent": {
+      "diagnostic_high_at_or_above": 25,
+      "diagnostic_very_high_at_or_above": 50,
+      "affects_state": false
+    },
+    "high_cost_mcp_processes": {
+      "yellow_at_or_above": 6,
+      "red_at_or_above": 12
+    }
+  },
+  "states": {
+    "GREEN": {
+      "max_additional_subagents": 2,
+      "execution": "parallel"
+    },
+    "YELLOW": {
+      "max_additional_subagents": 1,
+      "execution": "serial"
+    },
+    "RED": {
+      "max_additional_subagents": 0,
+      "execution": "none"
+    },
+    "UNKNOWN": {
+      "max_additional_subagents": 0,
+      "execution": "none"
+    }
+  },
+  "hook": {
+    "event": "PreToolUse",
+    "matcher": "^(spawn_agent|Agent)$",
+    "effect": "additional-context-only",
+    "permission_decision_emitted": false
+  },
+  "runtime": {
+    "platform": "darwin",
+    "network_access": false,
+    "writes_local_state": false,
+    "kills_processes": false,
+    "restarts_services": false,
+    "enforces_hook_decision": false,
+    "persists_hysteresis_or_leases": false
+  }
+}

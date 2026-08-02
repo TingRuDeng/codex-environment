@@ -15,6 +15,21 @@ fail() {
   exit 1
 }
 
+resource_admission_fixture() {
+  fixture_memory=$1
+  fixture_load=$2
+  fixture_cpu=$3
+  fixture_swap=$4
+  fixture_processes=$5
+  CODEX_ENV_ADMISSION_TEST_MODE=1 \
+    CODEX_ENV_ADMISSION_TEST_MEMORY_FREE_PERCENT="$fixture_memory" \
+    CODEX_ENV_ADMISSION_TEST_LOAD_1="$fixture_load" \
+    CODEX_ENV_ADMISSION_TEST_CPU_COUNT="$fixture_cpu" \
+    CODEX_ENV_ADMISSION_TEST_SWAP_TO_PHYSICAL_PERCENT="$fixture_swap" \
+    CODEX_ENV_ADMISSION_TEST_HIGH_COST_MCP_PROCESSES="$fixture_processes" \
+    "$ROOT/scripts/resource-admission" --json
+}
+
 mkdir -p \
   "$TEST_TMP/home" \
   "$TEST_TMP/state" \
@@ -23,6 +38,7 @@ mkdir -p \
   "$TEST_TMP/tmp"
 
 "$ROOT/tests/advisor-runtime.sh"
+"$ROOT/tests/mcp-admission.sh"
 
 "$ROOT/scripts/doctor" >/dev/null
 pass "doctor accepts repository contract"
@@ -32,7 +48,172 @@ pass "doctor validates the pre-jq bootstrap path with plutil"
 
 jq -e '
   .schema_version == 1 and
-  .contract_version == "1.6.1" and
+  .contract_version == "1.7.0" and
+  .role == "optional-local-subagent-resource-admission" and
+  .command == "codex-environment resource-admission" and
+  .mode == "audit-only" and
+  .scope.hard_session_thread_cap == 3 and
+  .scope.max_root_children == 2 and
+  .scope.nested_subagents == false and
+  .scope.default_agent_mcp_overrides_require_complete_transport == true and
+  .scope.default_agent_disabled_mcp_servers == ["node_repl", "codegraph"] and
+  .thresholds.swap_to_physical_percent == {
+    diagnostic_high_at_or_above: 25,
+    diagnostic_very_high_at_or_above: 50,
+    affects_state: false
+  } and
+  .hook.event == "PreToolUse" and
+  .hook.matcher == "^(spawn_agent|Agent)$" and
+  .hook.effect == "additional-context-only" and
+  .hook.permission_decision_emitted == false and
+  .runtime.network_access == false and
+  .runtime.writes_local_state == false and
+  .runtime.kills_processes == false and
+  .runtime.restarts_services == false and
+  .runtime.enforces_hook_decision == false and
+  .runtime.persists_hysteresis_or_leases == false
+' "$ROOT/manifests/resource-admission.json" >/dev/null ||
+  fail "resource admission contract widened its audit-only boundary"
+jq -e '
+  .type == "object" and
+  .additionalProperties == false and
+  .properties.schema_version.const == 1 and
+  .properties.mode.const == "audit-only" and
+  .["$defs"].scope.properties.hard_session_thread_cap.const == 3 and
+  .["$defs"].scope.properties.max_root_children.const == 2 and
+  .["$defs"].scope.properties.default_agent_mcp_overrides_require_complete_transport.const == true and
+  .["$defs"].thresholds.properties.swap_to_physical_percent.const.affects_state == false and
+  .["$defs"].hook.properties.permission_decision_emitted.const == false and
+  .["$defs"].runtime.properties.enforces_hook_decision.const == false
+' "$ROOT/schemas/resource-admission-contract.schema.json" >/dev/null ||
+  fail "resource admission schema widened its hard cap or Hook boundary"
+
+jq -e '
+  .schema_version == 1 and
+  .contract_version == "1.7.0" and
+  .role == "optional-local-root-mcp-admission" and
+  .command == "codex-environment mcp-admission" and
+  .mode == "enforcing-launch-wrapper" and
+  .scope.servers == ["node_repl", "codegraph"] and
+  .scope.requires_optional_server == true and
+  .scope.automatic_codex_config_mutation == false and
+  .resource_input.swap_signal == "diagnostic-only" and
+  .resource_input.unwrapped_process_accounting ==
+    "when-process-probe-available" and
+  .limits.GREEN == {node_repl: 2, codegraph: 1} and
+  .limits.YELLOW == {node_repl: 1, codegraph: 0} and
+  .limits.RED == {node_repl: 0, codegraph: 0} and
+  .limits.UNKNOWN == .limits.RED and
+  .leases.state_reference == "xdg:codex-environment/mcp-admission" and
+  .leases.schema == "schemas/mcp-admission-lease.schema.json" and
+  .leases.stores_command_or_args == false and
+  .leases.stores_project_path == false and
+  .leases.stores_environment == false and
+  .runtime.writes_local_state == true and
+  .runtime.status_is_read_only == true and
+  .runtime.kills_processes == false and
+  .runtime.restarts_services == false and
+  .runtime.denial_visible == true and
+  .runtime.denial_exit_code == 75
+' "$ROOT/manifests/mcp-admission.json" >/dev/null ||
+  fail "MCP admission contract widened its bounded launch scope"
+jq -e '
+  .type == "object" and
+  .additionalProperties == false and
+  .properties.schema_version.const == 1 and
+  .properties.mode.const == "enforcing-launch-wrapper" and
+  ((.properties | keys | sort) == (.required | sort)) and
+  .properties.scope.const.requires_optional_server == true and
+  .properties.scope.const.automatic_codex_config_mutation == false and
+  .properties.resource_input.const.unwrapped_process_accounting ==
+    "when-process-probe-available" and
+  .properties.runtime.const.kills_processes == false and
+  .properties.runtime.const.denial_exit_code == 75
+' "$ROOT/schemas/mcp-admission-contract.schema.json" >/dev/null ||
+  fail "MCP admission contract schema is not strict"
+jq -e '
+  .type == "object" and
+  .additionalProperties == false and
+  .properties.schema_version.const == 1 and
+  .properties.server.enum == ["node_repl", "codegraph"] and
+  .properties.pid.minimum == 1 and
+  ((.properties | keys | sort) ==
+    ["created_at", "pid", "schema_version", "server"]) and
+  ((.required | sort) == ["created_at", "pid", "schema_version", "server"])
+' "$ROOT/schemas/mcp-admission-lease.schema.json" >/dev/null ||
+  fail "MCP admission lease schema is not metadata-only"
+
+if grep -Eq '^\[mcp_servers\.' \
+  "$ROOT/chezmoi/dot_codex/agents/default.toml.tmpl"; then
+  fail "portable default-agent template contains a machine-specific MCP table"
+fi
+grep -F '完整 command 或 url' \
+  "$ROOT/chezmoi/dot_codex/agents/default.toml.tmpl" >/dev/null ||
+  fail "portable default-agent template omits the complete-transport rule"
+pass "portable default-agent template rejects enabled-only MCP overrides"
+
+RESOURCE_GREEN=$(resource_admission_fixture 50 2 10 0 0)
+printf '%s\n' "$RESOURCE_GREEN" | jq -e '
+  .state == "GREEN" and
+  .enforcement == false and
+  .admission.max_additional_subagents == 2 and
+  .admission.execution == "parallel" and
+  .admission.hard_session_thread_cap == 3 and
+  .reasons == []
+' >/dev/null || fail "resource admission GREEN fixture is invalid"
+
+RESOURCE_YELLOW=$(resource_admission_fixture 20 2 10 0 0)
+printf '%s\n' "$RESOURCE_YELLOW" | jq -e '
+  .state == "YELLOW" and
+  .admission.max_additional_subagents == 1 and
+  .admission.execution == "serial" and
+  (.reasons | index("memory-free-below-yellow-threshold")) != null
+' >/dev/null || fail "resource admission YELLOW fixture is invalid"
+
+RESOURCE_RED=$(resource_admission_fixture 10 2 10 0 0)
+printf '%s\n' "$RESOURCE_RED" | jq -e '
+  .state == "RED" and
+  .admission.max_additional_subagents == 0 and
+  .admission.execution == "none" and
+  (.reasons | index("memory-free-below-red-threshold")) != null
+' >/dev/null || fail "resource admission RED fixture is invalid"
+
+RESOURCE_UNKNOWN=$(resource_admission_fixture unavailable 2 10 0 0)
+printf '%s\n' "$RESOURCE_UNKNOWN" | jq -e '
+  .state == "UNKNOWN" and
+  .admission.max_additional_subagents == 0 and
+  .admission.execution == "none" and
+  .metrics.memory_free_percent.status == "unavailable" and
+  (.reasons | index("memory-probe-unavailable")) != null
+' >/dev/null || fail "resource admission UNKNOWN fixture is invalid"
+
+RESOURCE_SWAP_DIAGNOSTIC=$(resource_admission_fixture 50 2 10 80 0)
+printf '%s\n' "$RESOURCE_SWAP_DIAGNOSTIC" | jq -e '
+  .state == "GREEN" and
+  .thresholds.swap_to_physical_percent.affects_state == false and
+  (.reasons | index("swap-to-physical-very-high-diagnostic")) != null
+' >/dev/null || fail "historical swap usage changed the admission state"
+
+RESOURCE_HOOK_OUTPUT=$(printf '%s\n' \
+  '{"hook_event_name":"PreToolUse","tool_name":"spawn_agent"}' |
+  CODEX_ENV_ADMISSION_TEST_MODE=1 \
+    CODEX_ENV_ADMISSION_TEST_MEMORY_FREE_PERCENT=50 \
+    CODEX_ENV_ADMISSION_TEST_LOAD_1=2 \
+    CODEX_ENV_ADMISSION_TEST_CPU_COUNT=10 \
+    CODEX_ENV_ADMISSION_TEST_SWAP_TO_PHYSICAL_PERCENT=0 \
+    CODEX_ENV_ADMISSION_TEST_HIGH_COST_MCP_PROCESSES=0 \
+    "$ROOT/scripts/resource-admission" --hook-audit)
+printf '%s\n' "$RESOURCE_HOOK_OUTPUT" | jq -e '
+  .hookSpecificOutput.hookEventName == "PreToolUse" and
+  (.hookSpecificOutput.additionalContext |
+    contains("mode=audit-only enforcement=false state=GREEN")) and
+  (.hookSpecificOutput | has("permissionDecision") | not)
+' >/dev/null || fail "resource admission Hook emitted an enforcement decision"
+pass "resource admission states and audit-only Hook are deterministic"
+
+jq -e '
+  .schema_version == 1 and
+  .contract_version == "1.7.0" and
   .role == "optional-external-evidence" and
   .research_method.reference_implementation == "chatgpt-deep-research" and
   .runtime.core_required == false and
@@ -58,7 +239,7 @@ jq -e '
   fail "optional research contract widened the runtime or authority boundary"
 jq -e '
   .schema_version == 1 and
-  .contract_version == "1.6.1" and
+  .contract_version == "1.7.0" and
   .role == "optional-external-advisor" and
   .binding.project_label_source == "exact-local-project-label" and
   .binding.title_template == "<PROJECT_LABEL>-<ADVISOR_TYPE>" and
@@ -974,7 +1155,7 @@ jq -e '
 jq -e '
   .schema_version == 1 and
   .state_schema_version == 1 and
-  .created_by_version == "1.6.1"
+  .created_by_version == "1.7.0"
 ' "$SUCCESS_STATE/state-metadata.json" >/dev/null ||
   fail "successful apply did not record state compatibility metadata"
 jq -e '
@@ -2375,8 +2556,8 @@ V10_UPDATE=$(
 )
 printf '%s\n' "$V10_UPDATE" | jq -e '
   .mode == "read-only" and
-  .current.version == "1.6.1" and
-  .candidate.version == "1.6.1" and
+  .current.version == "1.7.0" and
+  .candidate.version == "1.7.0" and
   .condition == "Ready" and
   .action == "none" and
   .state.compatible == true and
@@ -2410,6 +2591,7 @@ mkdir -p \
   "$CANDIDATE/docs/adr" \
   "$CANDIDATE/scripts/lib" \
   "$CANDIDATE/chezmoi/dot_codex" \
+  "$CANDIDATE/chezmoi/dot_codex/agents" \
   "$CANDIDATE/templates"
 cp "$ROOT/VERSION" "$CANDIDATE/VERSION"
 cp "$ROOT/Brewfile" "$CANDIDATE/Brewfile"
@@ -2417,6 +2599,10 @@ cp "$ROOT/docs/architecture.md" "$CANDIDATE/docs/architecture.md"
 cp "$ROOT/docs/releases.md" "$CANDIDATE/docs/releases.md"
 cp "$ROOT/docs/adr/0010-managed-section-ownership-proof-v2.md" \
   "$CANDIDATE/docs/adr/0010-managed-section-ownership-proof-v2.md"
+cp "$ROOT/docs/adr/0011-audit-only-resource-admission.md" \
+  "$CANDIDATE/docs/adr/0011-audit-only-resource-admission.md"
+cp "$ROOT/docs/adr/0012-bounded-root-mcp-admission.md" \
+  "$CANDIDATE/docs/adr/0012-bounded-root-mcp-admission.md"
 cp "$ROOT/manifests/environment.json" \
   "$CANDIDATE/manifests/environment.json"
 cp "$ROOT/manifests/compatibility.json" \
@@ -2427,6 +2613,10 @@ cp "$ROOT/manifests/advisor.json" \
   "$CANDIDATE/manifests/advisor.json"
 cp "$ROOT/manifests/advisor-runtime.json" \
   "$CANDIDATE/manifests/advisor-runtime.json"
+cp "$ROOT/manifests/resource-admission.json" \
+  "$CANDIDATE/manifests/resource-admission.json"
+cp "$ROOT/manifests/mcp-admission.json" \
+  "$CANDIDATE/manifests/mcp-admission.json"
 cp "$ROOT/manifests/skills.json" \
   "$CANDIDATE/manifests/skills.json"
 cp "$ROOT/migrations/registry.json" \
@@ -2439,6 +2629,8 @@ cp "$ROOT/chezmoi/.chezmoiignore" \
   "$CANDIDATE/chezmoi/.chezmoiignore"
 cp "$ROOT/chezmoi/dot_codex/AGENTS.md.tmpl" \
   "$CANDIDATE/chezmoi/dot_codex/AGENTS.md.tmpl"
+cp "$ROOT/chezmoi/dot_codex/agents/default.toml.tmpl" \
+  "$CANDIDATE/chezmoi/dot_codex/agents/default.toml.tmpl"
 cp "$ROOT/templates/deep-research-request.md" \
   "$CANDIDATE/templates/deep-research-request.md"
 cp "$ROOT/templates/advisory-request.md" \
@@ -2446,6 +2638,8 @@ cp "$ROOT/templates/advisory-request.md" \
 cp "$ROOT/scripts/plan" "$CANDIDATE/scripts/plan"
 cp "$ROOT/scripts/codex-environment" "$CANDIDATE/scripts/codex-environment"
 cp "$ROOT/scripts/advisor-runtime" "$CANDIDATE/scripts/advisor-runtime"
+cp "$ROOT/scripts/resource-admission" "$CANDIDATE/scripts/resource-admission"
+cp "$ROOT/scripts/mcp-admission" "$CANDIDATE/scripts/mcp-admission"
 for candidate_script in \
   bootstrap \
   inventory \
@@ -2483,6 +2677,9 @@ for candidate_schema in \
   advisor-contract.schema.json \
   advisor-runtime.schema.json \
   advisor-request-state.schema.json \
+  resource-admission-contract.schema.json \
+  mcp-admission-contract.schema.json \
+  mcp-admission-lease.schema.json \
   migration-registry.schema.json \
   update-report.schema.json \
   migration-report.schema.json \
@@ -2507,8 +2704,8 @@ if HOME="$V10_CASE/home" \
   fail "update accepted different release inputs under the current version"
 fi
 jq -e '
-  .current.version == "1.6.1" and
-  .candidate.version == "1.6.1" and
+  .current.version == "1.7.0" and
+  .candidate.version == "1.7.0" and
   .condition == "Blocked" and
   .action == "blocked" and
   .explanation.risk == "high"
@@ -2518,34 +2715,44 @@ cp "$ROOT/manifests/skills.json" \
   "$CANDIDATE/manifests/skills.json"
 pass "same-version release input drift fails closed"
 
-printf '1.7.0\n' >"$CANDIDATE/VERSION"
-jq '.contract_version = "1.7.0"' \
+printf '1.8.0\n' >"$CANDIDATE/VERSION"
+jq '.contract_version = "1.8.0"' \
   "$CANDIDATE/manifests/environment.json" \
   >"$CANDIDATE/manifests/environment.next.json"
 mv "$CANDIDATE/manifests/environment.next.json" \
   "$CANDIDATE/manifests/environment.json"
 jq '
-  .tool_version = "1.7.0" |
-  .contract_version = "1.7.0"
+  .tool_version = "1.8.0" |
+  .contract_version = "1.8.0"
 ' "$CANDIDATE/manifests/compatibility.json" \
   >"$CANDIDATE/manifests/compatibility.next.json"
 mv "$CANDIDATE/manifests/compatibility.next.json" \
   "$CANDIDATE/manifests/compatibility.json"
-jq '.contract_version = "1.7.0"' \
+jq '.contract_version = "1.8.0"' \
   "$CANDIDATE/manifests/research.json" \
   >"$CANDIDATE/manifests/research.next.json"
 mv "$CANDIDATE/manifests/research.next.json" \
   "$CANDIDATE/manifests/research.json"
-jq '.contract_version = "1.7.0"' \
+jq '.contract_version = "1.8.0"' \
   "$CANDIDATE/manifests/advisor.json" \
   >"$CANDIDATE/manifests/advisor.next.json"
 mv "$CANDIDATE/manifests/advisor.next.json" \
   "$CANDIDATE/manifests/advisor.json"
-jq '.contract_version = "1.7.0"' \
+jq '.contract_version = "1.8.0"' \
   "$CANDIDATE/manifests/advisor-runtime.json" \
   >"$CANDIDATE/manifests/advisor-runtime.next.json"
 mv "$CANDIDATE/manifests/advisor-runtime.next.json" \
   "$CANDIDATE/manifests/advisor-runtime.json"
+jq '.contract_version = "1.8.0"' \
+  "$CANDIDATE/manifests/resource-admission.json" \
+  >"$CANDIDATE/manifests/resource-admission.next.json"
+mv "$CANDIDATE/manifests/resource-admission.next.json" \
+  "$CANDIDATE/manifests/resource-admission.json"
+jq '.contract_version = "1.8.0"' \
+  "$CANDIDATE/manifests/mcp-admission.json" \
+  >"$CANDIDATE/manifests/mcp-admission.next.json"
+mv "$CANDIDATE/manifests/mcp-admission.next.json" \
+  "$CANDIDATE/manifests/mcp-admission.json"
 CANDIDATE_UPDATE=$(
   HOME="$V10_CASE/home" \
     XDG_STATE_HOME="$V10_CASE/state" \
@@ -2555,8 +2762,8 @@ CANDIDATE_UPDATE=$(
     "$ROOT/scripts/update" --check --candidate "$CANDIDATE" --json
 )
 printf '%s\n' "$CANDIDATE_UPDATE" | jq -e '
-  .current.version == "1.6.1" and
-  .candidate.version == "1.7.0" and
+  .current.version == "1.7.0" and
+  .candidate.version == "1.8.0" and
   .condition == "Ready" and
   .action == "upgrade" and
   .state.compatible == true
@@ -2666,6 +2873,78 @@ fi
 mv "$CANDIDATE/scripts/advisor-runtime.missing" \
   "$CANDIDATE/scripts/advisor-runtime"
 pass "candidate release validation binds the advisor runtime command"
+
+jq '.runtime.enforces_hook_decision = true' \
+  "$CANDIDATE/manifests/resource-admission.json" \
+  >"$CANDIDATE/manifests/resource-admission.invalid.json"
+mv "$CANDIDATE/manifests/resource-admission.invalid.json" \
+  "$CANDIDATE/manifests/resource-admission.json"
+if HOME="$V10_CASE/home" \
+  XDG_STATE_HOME="$V10_CASE/state" \
+  XDG_CONFIG_HOME="$V10_CASE/config" \
+  XDG_CACHE_HOME="$V10_CASE/cache" \
+  TMPDIR="$V10_CASE/tmp" \
+  "$ROOT/scripts/update" --check --candidate "$CANDIDATE" --json \
+  >/dev/null 2>&1; then
+  fail "update accepted an enforcing resource-admission contract"
+fi
+jq '.runtime.enforces_hook_decision = false' \
+  "$CANDIDATE/manifests/resource-admission.json" \
+  >"$CANDIDATE/manifests/resource-admission.next.json"
+mv "$CANDIDATE/manifests/resource-admission.next.json" \
+  "$CANDIDATE/manifests/resource-admission.json"
+pass "candidate release validation keeps resource admission audit-only"
+
+mv "$CANDIDATE/scripts/resource-admission" \
+  "$CANDIDATE/scripts/resource-admission.missing"
+if HOME="$V10_CASE/home" \
+  XDG_STATE_HOME="$V10_CASE/state" \
+  XDG_CONFIG_HOME="$V10_CASE/config" \
+  XDG_CACHE_HOME="$V10_CASE/cache" \
+  TMPDIR="$V10_CASE/tmp" \
+  "$ROOT/scripts/update" --check --candidate "$CANDIDATE" --json \
+  >/dev/null 2>&1; then
+  fail "update accepted a candidate without resource admission command"
+fi
+mv "$CANDIDATE/scripts/resource-admission.missing" \
+  "$CANDIDATE/scripts/resource-admission"
+pass "candidate release validation binds the resource admission command"
+
+jq '.runtime.kills_processes = true' \
+  "$CANDIDATE/manifests/mcp-admission.json" \
+  >"$CANDIDATE/manifests/mcp-admission.invalid.json"
+mv "$CANDIDATE/manifests/mcp-admission.invalid.json" \
+  "$CANDIDATE/manifests/mcp-admission.json"
+if HOME="$V10_CASE/home" \
+  XDG_STATE_HOME="$V10_CASE/state" \
+  XDG_CONFIG_HOME="$V10_CASE/config" \
+  XDG_CACHE_HOME="$V10_CASE/cache" \
+  TMPDIR="$V10_CASE/tmp" \
+  "$ROOT/scripts/update" --check --candidate "$CANDIDATE" --json \
+  >/dev/null 2>&1; then
+  fail "update accepted MCP admission authority to terminate processes"
+fi
+jq '.runtime.kills_processes = false' \
+  "$CANDIDATE/manifests/mcp-admission.json" \
+  >"$CANDIDATE/manifests/mcp-admission.next.json"
+mv "$CANDIDATE/manifests/mcp-admission.next.json" \
+  "$CANDIDATE/manifests/mcp-admission.json"
+pass "candidate release validation keeps MCP admission non-destructive"
+
+mv "$CANDIDATE/scripts/mcp-admission" \
+  "$CANDIDATE/scripts/mcp-admission.missing"
+if HOME="$V10_CASE/home" \
+  XDG_STATE_HOME="$V10_CASE/state" \
+  XDG_CONFIG_HOME="$V10_CASE/config" \
+  XDG_CACHE_HOME="$V10_CASE/cache" \
+  TMPDIR="$V10_CASE/tmp" \
+  "$ROOT/scripts/update" --check --candidate "$CANDIDATE" --json \
+  >/dev/null 2>&1; then
+  fail "update accepted a candidate without MCP admission command"
+fi
+mv "$CANDIDATE/scripts/mcp-admission.missing" \
+  "$CANDIDATE/scripts/mcp-admission"
+pass "candidate release validation binds the MCP admission command"
 
 mv "$CANDIDATE/scripts/release-smoke" \
   "$CANDIDATE/scripts/release-smoke.missing"
@@ -2914,10 +3193,19 @@ mkdir -p "$RELEASE_SMOKE_TREE"
 git -C "$ROOT" ls-files -z >"$RELEASE_SMOKE_FILES"
 for release_smoke_source in \
   scripts/release-smoke \
+  scripts/resource-admission \
+  scripts/mcp-admission \
   scripts/lib/ownership-proof.sh \
+  manifests/resource-admission.json \
+  manifests/mcp-admission.json \
   schemas/backup-manifest-v2.schema.json \
   schemas/managed-section-ownership-v2.schema.json \
-  docs/adr/0010-managed-section-ownership-proof-v2.md; do
+  schemas/resource-admission-contract.schema.json \
+  schemas/mcp-admission-contract.schema.json \
+  schemas/mcp-admission-lease.schema.json \
+  docs/adr/0010-managed-section-ownership-proof-v2.md \
+  docs/adr/0011-audit-only-resource-admission.md \
+  docs/adr/0012-bounded-root-mcp-admission.md; do
   if ! git -C "$ROOT" ls-files --error-unmatch \
     "$release_smoke_source" >/dev/null 2>&1; then
     printf '%s\0' "$release_smoke_source" >>"$RELEASE_SMOKE_FILES"
