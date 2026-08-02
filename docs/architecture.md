@@ -36,6 +36,10 @@ Public Tool
 6. 用户 profile、observed state 与 secrets 不属于公开仓库。
 7. 外部研究只通过版本化 contract 和脱敏模板交换证据，不进入运行时。
 8. 可选顾问可靠性控制面只协调哈希账本和状态转换，不包含 provider 传输。
+9. 可选资源准入面只读报告子代理压力；静态线程上限负责硬边界，Hook 第一阶段只
+   追加审计上下文。
+10. 可选根会话 MCP 启动包装器用原子 PID 租约限制高成本 stdio MCP；仓库不自动
+    改写用户配置，也不主动终止既有进程。
 
 项目不引入 Terraform/OpenTofu、OPA、Argo CD、Kubernetes controller、Ansible、Nix 或自研模板语言，只吸收它们已经验证的工程契约。
 
@@ -101,6 +105,8 @@ lock/owner.json                 # 只在运行期间存在
 ownership/<resource-id>.json    # marker-bounded ownership proof
 advisor-runtime/requests/<request-id>.json
 advisor-runtime/lock/owner.json # 只在运行时 mutation 期间存在
+mcp-admission/leases/lease-<pid>.json
+mcp-admission/lock/owner.json   # 只在启动准入期间存在
 ```
 
 公开输出只使用 `xdg:codex-environment`。state 不进入 Git。
@@ -137,6 +143,34 @@ materializer 为 `raw-copy`。默认 profile 不选择它；选择后只从固�
 ### `~/.codex/config.toml`
 
 ownership 为 `ignored`。它混合稳定偏好、机器绝对路径、项目 trust、插件/MCP 状态和 Codex 动态字段。只有出现官方分层配置，或经过 schema 与 round-trip 验证的 merge 策略后，才重新评估。
+
+### 子代理资源边界
+
+公共契约把会话拓扑限制为一个 root 加最多两个子代理。默认子代理的用户自管
+raw-copy source 对 `node_repl` 与 CodeGraph MCP 进行隔离时，必须为每个覆盖项同时
+重申完整的 `command` 或 `url` 并设置 `enabled=false`；只有 enabled 的 MCP 表无法通过
+Codex agent 配置解析。公开模板因此不携带机器路径或半配置。root 仍可在任务确有
+需要时使用这些工具；本阶段不建立共享 MCP gateway，也不批量迁移其他项目的
+CodeGraph root。
+
+`resource-admission` 用无状态探针输出 `GREEN`、`YELLOW`、`RED` 或 `UNKNOWN`。
+必需探针缺失时是 `UNKNOWN`；可选的 swap 和进程探针缺失不会单独使结果未知。
+精确的 `PreToolUse` Hook 只在准备调用 `spawn_agent|Agent` 时执行，并且只追加
+`additionalContext`。它不发出 permission decision，因此动态结果当前不是执法门禁。
+详见 ADR-0011。
+
+### 根会话 MCP 资源边界
+
+`mcp-admission` 只约束明确经包装器启动的根会话 `node_repl` 与 CodeGraph。它先读取
+`resource-admission` 的整体资源状态，再在共享 XDG state 的短时 `mkdir` 锁内校验
+PID 租约并执行以下上限：`GREEN` 为 2/1，`YELLOW` 为 1/0，`RED` 与 `UNKNOWN`
+为 0/0（顺序均为 `node_repl`/CodeGraph）。交换空间只保留诊断作用；未包装的高成本
+进程仍通过全局进程计数影响资源状态，但不伪装成精确租约。
+
+`status` 完全只读；`run` 才创建私有状态，并在写入最小元数据租约后用 `exec` 替换
+包装器。死亡 PID 租约在下一次启动时回收，格式异常或无法安全取得锁时失败关闭。
+本项目不自动修改 `~/.codex/config.toml`、不终止进程、不重启 Codex，也不声称解决
+上游 MCP 生命周期问题。详见 ADR-0012。
 
 ## Desired、observed 与 plan
 
@@ -189,7 +223,7 @@ plan digest、备份 manifest 和未漂移目标全部有效。
 
 版本有三个独立轴：
 
-- tool/contract version：语义化版本，当前 `1.6.0`；
+- tool/contract version：语义化版本，当前 `1.7.0`；
 - JSON document `schema_version`：某一文档结构的版本；
 - local `state_schema_version`：本机状态布局，当前为 1。
 
@@ -203,8 +237,8 @@ checkout。当前与候选的行为相关公开输入分别生成摘要；版本
 ## 发布
 
 `vX.Y.Z` tag 必须与 `VERSION`、environment contract、compatibility manifest、
-research contract、advisor contract 和 advisor runtime contract 一致，并指向
-干净的当前 HEAD。发布门禁
+research contract、advisor contract、advisor runtime contract 和 resource
+admission contract、MCP admission contract 一致，并指向干净的当前 HEAD。发布门禁
 执行 shell/JSON 检查、测试和 Doctor，然后从 tag tree 生成：
 
 - `codex-environment-X.Y.Z.tar.gz`
@@ -230,6 +264,10 @@ GitHub workflow 使用固定 commit SHA 的官方 checkout action，并只在 ta
 - v1.6：为 `global-agents` 开放显式认领的 proof-gated managed-section 写入；新增
   ownership proof v2、backup manifest v2、有序目标/proof 补偿事务、崩溃恢复入口和
   release archive 隔离消费者烟测。
+- v1.6.1：补充 `global-agents` 的 exact marker、复杂既有规则 opt-out 和显式认领
+  onboarding，并让计划中的冲突修复提示直接区分“保持用户自管”与“安全 opt-in”。
+- v1.7：加入会话线程上限 3、需要完整 transport 的默认子代理高成本 MCP 隔离、
+  audit-only 子代理资源建议，以及带原子 PID 租约的根会话 MCP 启动准入。
 
 ## 项目级工具策略
 

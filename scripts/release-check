@@ -64,6 +64,12 @@ VERSION=$(sed -n '1p' "$ROOT/VERSION")
 [ "$VERSION" = \
   "$(jq -r '.contract_version' "$ROOT/manifests/advisor-runtime.json")" ] ||
   codex_env_die "advisor runtime contract version does not match VERSION"
+[ "$VERSION" = \
+  "$(jq -r '.contract_version' "$ROOT/manifests/resource-admission.json")" ] ||
+  codex_env_die "resource admission contract version does not match VERSION"
+[ "$VERSION" = \
+  "$(jq -r '.contract_version' "$ROOT/manifests/mcp-admission.json")" ] ||
+  codex_env_die "MCP admission contract version does not match VERSION"
 
 find "$ROOT/scripts" -type f -exec sh -n {} +
 find "$ROOT" -path "$ROOT/.git" -prune -o \

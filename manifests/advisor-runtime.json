@@ -1,7 +1,7 @@
 {
   "$schema": "../schemas/advisor-runtime.schema.json",
   "schema_version": 1,
-  "contract_version": "1.6.0",
+  "contract_version": "1.7.0",
   "role": "optional-advisor-reliability-control-plane",
   "protocol_version": 1,
   "command": "codex-environment advisor-runtime",

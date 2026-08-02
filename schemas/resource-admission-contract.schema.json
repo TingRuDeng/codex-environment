@@ -1,0 +1,258 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:codex-environment:schema:resource-admission-contract:1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "$schema",
+    "schema_version",
+    "contract_version",
+    "role",
+    "command",
+    "mode",
+    "scope",
+    "signals",
+    "thresholds",
+    "states",
+    "hook",
+    "runtime"
+  ],
+  "properties": {
+    "$schema": {
+      "const": "../schemas/resource-admission-contract.schema.json"
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "contract_version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "role": {
+      "const": "optional-local-subagent-resource-admission"
+    },
+    "command": {
+      "const": "codex-environment resource-admission"
+    },
+    "mode": {
+      "const": "audit-only"
+    },
+    "scope": {
+      "$ref": "#/$defs/scope"
+    },
+    "signals": {
+      "$ref": "#/$defs/signals"
+    },
+    "thresholds": {
+      "$ref": "#/$defs/thresholds"
+    },
+    "states": {
+      "$ref": "#/$defs/states"
+    },
+    "hook": {
+      "$ref": "#/$defs/hook"
+    },
+    "runtime": {
+      "$ref": "#/$defs/runtime"
+    }
+  },
+  "$defs": {
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "decision",
+        "hard_session_thread_cap",
+        "max_root_children",
+        "nested_subagents",
+        "default_agent_mcp_overrides_require_complete_transport",
+        "default_agent_disabled_mcp_servers"
+      ],
+      "properties": {
+        "decision": {
+          "const": "additional-subagent-spawn"
+        },
+        "hard_session_thread_cap": {
+          "const": 3
+        },
+        "max_root_children": {
+          "const": 2
+        },
+        "nested_subagents": {
+          "const": false
+        },
+        "default_agent_mcp_overrides_require_complete_transport": {
+          "const": true
+        },
+        "default_agent_disabled_mcp_servers": {
+          "const": [
+            "node_repl",
+            "codegraph"
+          ]
+        }
+      }
+    },
+    "signals": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "required",
+        "optional"
+      ],
+      "properties": {
+        "required": {
+          "const": [
+            "memory-free-percent",
+            "one-minute-load",
+            "logical-cpu-count"
+          ]
+        },
+        "optional": {
+          "const": [
+            "swap-to-physical-percent",
+            "high-cost-mcp-process-count"
+          ]
+        }
+      }
+    },
+    "thresholds": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "memory_free_percent",
+        "normalized_load",
+        "swap_to_physical_percent",
+        "high_cost_mcp_processes"
+      ],
+      "properties": {
+        "memory_free_percent": {
+          "const": {
+            "yellow_below": 25,
+            "red_below": 15
+          }
+        },
+        "normalized_load": {
+          "const": {
+            "yellow_at_or_above": 0.7,
+            "red_at_or_above": 1.0
+          }
+        },
+        "swap_to_physical_percent": {
+          "const": {
+            "diagnostic_high_at_or_above": 25,
+            "diagnostic_very_high_at_or_above": 50,
+            "affects_state": false
+          }
+        },
+        "high_cost_mcp_processes": {
+          "const": {
+            "yellow_at_or_above": 6,
+            "red_at_or_above": 12
+          }
+        }
+      }
+    },
+    "states": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "GREEN",
+        "YELLOW",
+        "RED",
+        "UNKNOWN"
+      ],
+      "properties": {
+        "GREEN": {
+          "$ref": "#/$defs/green-state"
+        },
+        "YELLOW": {
+          "$ref": "#/$defs/yellow-state"
+        },
+        "RED": {
+          "$ref": "#/$defs/blocked-state"
+        },
+        "UNKNOWN": {
+          "$ref": "#/$defs/blocked-state"
+        }
+      }
+    },
+    "green-state": {
+      "const": {
+        "max_additional_subagents": 2,
+        "execution": "parallel"
+      }
+    },
+    "yellow-state": {
+      "const": {
+        "max_additional_subagents": 1,
+        "execution": "serial"
+      }
+    },
+    "blocked-state": {
+      "const": {
+        "max_additional_subagents": 0,
+        "execution": "none"
+      }
+    },
+    "hook": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "event",
+        "matcher",
+        "effect",
+        "permission_decision_emitted"
+      ],
+      "properties": {
+        "event": {
+          "const": "PreToolUse"
+        },
+        "matcher": {
+          "const": "^(spawn_agent|Agent)$"
+        },
+        "effect": {
+          "const": "additional-context-only"
+        },
+        "permission_decision_emitted": {
+          "const": false
+        }
+      }
+    },
+    "runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "platform",
+        "network_access",
+        "writes_local_state",
+        "kills_processes",
+        "restarts_services",
+        "enforces_hook_decision",
+        "persists_hysteresis_or_leases"
+      ],
+      "properties": {
+        "platform": {
+          "const": "darwin"
+        },
+        "network_access": {
+          "const": false
+        },
+        "writes_local_state": {
+          "const": false
+        },
+        "kills_processes": {
+          "const": false
+        },
+        "restarts_services": {
+          "const": false
+        },
+        "enforces_hook_decision": {
+          "const": false
+        },
+        "persists_hysteresis_or_leases": {
+          "const": false
+        }
+      }
+    }
+  }
+}

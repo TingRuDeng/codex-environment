@@ -5,7 +5,12 @@ developer_instructions = """
 任务必须保持在派发范围内，并返回结论、file:line 或等价证据以及仍未知的事项。
 不得读取或输出凭据、Cookie、Token、私钥与无关个人数据。
 发现范围冲突、高风险写操作或关键歧义时停止并报告。
+不得尝试启用或绕过本 profile 已禁用的高成本 MCP 服务。
 """
 
 [features]
 image_generation = false
+
+# 公开模板不携带机器专属 MCP transport。若用户自管 raw-copy source 需要禁用
+# 继承的 MCP，必须为每个服务同时保留完整 command 或 url，并设置 enabled = false；
+# 只有 enabled 的 MCP 表不是合法的 Codex agent 配置。

@@ -1,0 +1,423 @@
+#!/bin/sh
+set -eu
+
+CODEX_ENV_SCRIPT_DIR=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd)
+export CODEX_ENV_SCRIPT_DIR
+. "$CODEX_ENV_SCRIPT_DIR/lib/common.sh"
+
+OUTPUT_FORMAT=human
+HOOK_AUDIT=false
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --json)
+      [ "$HOOK_AUDIT" = false ] ||
+        codex_env_die "--json and --hook-audit are mutually exclusive"
+      OUTPUT_FORMAT=json
+      shift
+      ;;
+    --hook-audit)
+      [ "$OUTPUT_FORMAT" = human ] ||
+        codex_env_die "--json and --hook-audit are mutually exclusive"
+      HOOK_AUDIT=true
+      shift
+      ;;
+    *)
+      codex_env_die \
+        "usage: scripts/resource-admission [--json | --hook-audit]"
+      ;;
+  esac
+done
+
+is_nonnegative_number() {
+  printf '%s\n' "$1" |
+    grep -E '^[0-9]+([.][0-9]+)?$' >/dev/null 2>&1
+}
+
+is_nonnegative_integer() {
+  printf '%s\n' "$1" |
+    grep -E '^[0-9]+$' >/dev/null 2>&1
+}
+
+number_ge() {
+  awk -v left="$1" -v right="$2" \
+    'BEGIN { exit !((left + 0) >= (right + 0)) }'
+}
+
+number_lt() {
+  awk -v left="$1" -v right="$2" \
+    'BEGIN { exit !((left + 0) < (right + 0)) }'
+}
+
+STATE=GREEN
+REASONS=
+
+add_reason() {
+  if [ -n "$REASONS" ]; then
+    REASONS="$REASONS,$1"
+  else
+    REASONS=$1
+  fi
+}
+
+raise_yellow() {
+  [ "$STATE" = GREEN ] && STATE=YELLOW
+  add_reason "$1"
+}
+
+raise_red() {
+  STATE=RED
+  add_reason "$1"
+}
+
+PLATFORM=$(uname -s 2>/dev/null || printf 'Unknown\n')
+PROBE_MODE=live
+MEMORY_STATUS=unavailable
+MEMORY_VALUE=
+PHYSICAL_BYTES=
+LOAD_STATUS=unavailable
+LOAD_VALUE=
+CPU_STATUS=unavailable
+CPU_VALUE=
+NORMALIZED_LOAD_STATUS=unavailable
+NORMALIZED_LOAD_VALUE=
+SWAP_STATUS=unavailable
+SWAP_VALUE=
+PROCESS_STATUS=unavailable
+PROCESS_VALUE=
+
+case "${CODEX_ENV_ADMISSION_TEST_MODE:-0}" in
+  0)
+    ;;
+  1)
+    PROBE_MODE=test-fixture
+
+    MEMORY_VALUE=${CODEX_ENV_ADMISSION_TEST_MEMORY_FREE_PERCENT:-unavailable}
+    if [ "$MEMORY_VALUE" != unavailable ]; then
+      is_nonnegative_number "$MEMORY_VALUE" &&
+        number_lt "$MEMORY_VALUE" 100.000001 ||
+        codex_env_die "invalid test memory free percentage"
+      MEMORY_STATUS=available
+    else
+      MEMORY_VALUE=
+    fi
+
+    LOAD_VALUE=${CODEX_ENV_ADMISSION_TEST_LOAD_1:-unavailable}
+    if [ "$LOAD_VALUE" != unavailable ]; then
+      is_nonnegative_number "$LOAD_VALUE" ||
+        codex_env_die "invalid test one-minute load"
+      LOAD_STATUS=available
+    else
+      LOAD_VALUE=
+    fi
+
+    CPU_VALUE=${CODEX_ENV_ADMISSION_TEST_CPU_COUNT:-unavailable}
+    if [ "$CPU_VALUE" != unavailable ]; then
+      is_nonnegative_integer "$CPU_VALUE" && [ "$CPU_VALUE" -gt 0 ] ||
+        codex_env_die "invalid test CPU count"
+      CPU_STATUS=available
+    else
+      CPU_VALUE=
+    fi
+
+    SWAP_VALUE=${CODEX_ENV_ADMISSION_TEST_SWAP_TO_PHYSICAL_PERCENT:-unavailable}
+    if [ "$SWAP_VALUE" != unavailable ]; then
+      is_nonnegative_number "$SWAP_VALUE" ||
+        codex_env_die "invalid test swap-to-physical percentage"
+      SWAP_STATUS=available
+    else
+      SWAP_VALUE=
+    fi
+
+    PROCESS_VALUE=${CODEX_ENV_ADMISSION_TEST_HIGH_COST_MCP_PROCESSES:-unavailable}
+    if [ "$PROCESS_VALUE" != unavailable ]; then
+      is_nonnegative_integer "$PROCESS_VALUE" ||
+        codex_env_die "invalid test high-cost MCP process count"
+      PROCESS_STATUS=available
+    else
+      PROCESS_VALUE=
+    fi
+    ;;
+  *)
+    codex_env_die "CODEX_ENV_ADMISSION_TEST_MODE must be 0 or 1"
+    ;;
+esac
+
+if [ "$PROBE_MODE" = live ]; then
+  if codex_env_have memory_pressure; then
+    MEMORY_OUTPUT=$(LC_ALL=C memory_pressure -Q 2>/dev/null || true)
+    MEMORY_VALUE=$(printf '%s\n' "$MEMORY_OUTPUT" |
+      sed -n \
+        's/.*System-wide memory free percentage: \([0-9][0-9]*\)%.*/\1/p' |
+      sed -n '1p')
+    PHYSICAL_BYTES=$(printf '%s\n' "$MEMORY_OUTPUT" |
+      sed -n 's/^The system has \([0-9][0-9]*\).*/\1/p' |
+      sed -n '1p')
+    if [ -n "$MEMORY_VALUE" ] &&
+      is_nonnegative_number "$MEMORY_VALUE" &&
+      number_lt "$MEMORY_VALUE" 100.000001; then
+      MEMORY_STATUS=available
+    else
+      MEMORY_VALUE=
+    fi
+  fi
+
+  if codex_env_have getconf; then
+    CPU_VALUE=$(getconf _NPROCESSORS_ONLN 2>/dev/null || true)
+    if [ -n "$CPU_VALUE" ] && is_nonnegative_integer "$CPU_VALUE" &&
+      [ "$CPU_VALUE" -gt 0 ]; then
+      CPU_STATUS=available
+    else
+      CPU_VALUE=
+    fi
+  fi
+
+  if codex_env_have uptime; then
+    LOAD_OUTPUT=$(LC_ALL=C uptime 2>/dev/null || true)
+    LOAD_VALUE=$(printf '%s\n' "$LOAD_OUTPUT" |
+      sed -E \
+        's/.*load averages?:[[:space:]]*([0-9]+([.][0-9]+)?).*/\1/' |
+      sed -n '1p')
+    if [ -n "$LOAD_VALUE" ] && is_nonnegative_number "$LOAD_VALUE"; then
+      LOAD_STATUS=available
+    else
+      LOAD_VALUE=
+    fi
+  fi
+
+  if [ -n "$PHYSICAL_BYTES" ] &&
+    is_nonnegative_integer "$PHYSICAL_BYTES" &&
+    [ "$PHYSICAL_BYTES" -gt 0 ] && codex_env_have sysctl; then
+    SWAP_OUTPUT=$(LC_ALL=C sysctl -n vm.swapusage 2>/dev/null || true)
+    SWAP_VALUE=$(printf '%s\n' "$SWAP_OUTPUT" |
+      awk -v physical="$PHYSICAL_BYTES" '
+        function multiplier(unit) {
+          if (unit == "K") return 1024
+          if (unit == "M") return 1024 * 1024
+          if (unit == "G") return 1024 * 1024 * 1024
+          if (unit == "T") return 1024 * 1024 * 1024 * 1024
+          return 1
+        }
+        {
+          for (index_part = 1; index_part <= NF; index_part++) {
+            if ($index_part == "used" &&
+                $(index_part + 1) == "=" &&
+                index_part + 2 <= NF) {
+              raw = $(index_part + 2)
+              unit = substr(raw, length(raw), 1)
+              sub(/[KMGT]$/, "", raw)
+              if (raw ~ /^[0-9]+([.][0-9]+)?$/ && physical > 0) {
+                printf "%.2f\n", raw * multiplier(unit) * 100 / physical
+              }
+              exit
+            }
+          }
+        }
+      ')
+    if [ -n "$SWAP_VALUE" ] && is_nonnegative_number "$SWAP_VALUE"; then
+      SWAP_STATUS=available
+    else
+      SWAP_VALUE=
+    fi
+  fi
+
+  if codex_env_have ps; then
+    PROCESS_OUTPUT=$(ps -axo command= 2>/dev/null || true)
+    if [ -n "$PROCESS_OUTPUT" ]; then
+      PROCESS_VALUE=$(printf '%s\n' "$PROCESS_OUTPUT" |
+        awk '
+          /node_repl/ || /codegraph.*serve.*--mcp/ {
+            if ($0 !~ /resource-admission/ &&
+                $0 !~ /mcp-admission/) count++
+          }
+          END { print count + 0 }
+        ')
+      if is_nonnegative_integer "$PROCESS_VALUE"; then
+        PROCESS_STATUS=available
+      else
+        PROCESS_VALUE=
+      fi
+    fi
+  fi
+fi
+
+if [ "$LOAD_STATUS" = available ] && [ "$CPU_STATUS" = available ]; then
+  NORMALIZED_LOAD_VALUE=$(awk -v load="$LOAD_VALUE" -v cpu="$CPU_VALUE" \
+    'BEGIN { printf "%.4f\n", load / cpu }')
+  NORMALIZED_LOAD_STATUS=available
+fi
+
+if [ "$MEMORY_STATUS" = available ]; then
+  if number_lt "$MEMORY_VALUE" 15; then
+    raise_red memory-free-below-red-threshold
+  elif number_lt "$MEMORY_VALUE" 25; then
+    raise_yellow memory-free-below-yellow-threshold
+  fi
+fi
+
+if [ "$NORMALIZED_LOAD_STATUS" = available ]; then
+  if number_ge "$NORMALIZED_LOAD_VALUE" 1.0; then
+    raise_red normalized-load-at-red-threshold
+  elif number_ge "$NORMALIZED_LOAD_VALUE" 0.7; then
+    raise_yellow normalized-load-at-yellow-threshold
+  fi
+fi
+
+if [ "$SWAP_STATUS" = available ]; then
+  if number_ge "$SWAP_VALUE" 50; then
+    add_reason swap-to-physical-very-high-diagnostic
+  elif number_ge "$SWAP_VALUE" 25; then
+    add_reason swap-to-physical-high-diagnostic
+  fi
+fi
+
+if [ "$PROCESS_STATUS" = available ]; then
+  if number_ge "$PROCESS_VALUE" 12; then
+    raise_red high-cost-mcp-processes-at-red-threshold
+  elif number_ge "$PROCESS_VALUE" 6; then
+    raise_yellow high-cost-mcp-processes-at-yellow-threshold
+  fi
+fi
+
+if [ "$PLATFORM" != Darwin ]; then
+  add_reason unsupported-platform
+  STATE=UNKNOWN
+fi
+if [ "$MEMORY_STATUS" != available ]; then
+  add_reason memory-probe-unavailable
+  STATE=UNKNOWN
+fi
+if [ "$LOAD_STATUS" != available ]; then
+  add_reason load-probe-unavailable
+  STATE=UNKNOWN
+fi
+if [ "$CPU_STATUS" != available ]; then
+  add_reason cpu-probe-unavailable
+  STATE=UNKNOWN
+fi
+
+case "$STATE" in
+  GREEN)
+    MAX_ADDITIONAL_SUBAGENTS=2
+    EXECUTION=parallel
+    ;;
+  YELLOW)
+    MAX_ADDITIONAL_SUBAGENTS=1
+    EXECUTION=serial
+    ;;
+  RED | UNKNOWN)
+    MAX_ADDITIONAL_SUBAGENTS=0
+    EXECUTION=none
+    ;;
+  *)
+    codex_env_die "internal admission state is invalid"
+    ;;
+esac
+
+if codex_env_use_jq; then
+  REPORT_JSON=$(jq -cn \
+    --arg platform "$PLATFORM" \
+    --arg probe_mode "$PROBE_MODE" \
+    --arg state "$STATE" \
+    --arg execution "$EXECUTION" \
+    --argjson max_additional "$MAX_ADDITIONAL_SUBAGENTS" \
+    --arg reasons "$REASONS" \
+    --arg memory_status "$MEMORY_STATUS" \
+    --arg memory_value "$MEMORY_VALUE" \
+    --arg load_status "$LOAD_STATUS" \
+    --arg load_value "$LOAD_VALUE" \
+    --arg cpu_status "$CPU_STATUS" \
+    --arg cpu_value "$CPU_VALUE" \
+    --arg normalized_status "$NORMALIZED_LOAD_STATUS" \
+    --arg normalized_value "$NORMALIZED_LOAD_VALUE" \
+    --arg swap_status "$SWAP_STATUS" \
+    --arg swap_value "$SWAP_VALUE" \
+    --arg process_status "$PROCESS_STATUS" \
+    --arg process_value "$PROCESS_VALUE" '
+      def metric($status; $value): {
+        status: $status,
+        value: (if $status == "available" then ($value | tonumber) else null end)
+      };
+      {
+        schema_version: 1,
+        role: "subagent-resource-admission",
+        mode: "audit-only",
+        enforcement: false,
+        platform: $platform,
+        probe_mode: $probe_mode,
+        state: $state,
+        admission: {
+          max_additional_subagents: $max_additional,
+          execution: $execution,
+          hard_session_thread_cap: 3
+        },
+        thresholds: {
+          memory_free_percent: {yellow_below: 25, red_below: 15},
+          normalized_load: {yellow_at_or_above: 0.7, red_at_or_above: 1.0},
+          swap_to_physical_percent: {
+            diagnostic_high_at_or_above: 25,
+            diagnostic_very_high_at_or_above: 50,
+            affects_state: false
+          },
+          high_cost_mcp_processes: {
+            yellow_at_or_above: 6,
+            red_at_or_above: 12
+          }
+        },
+        metrics: {
+          memory_free_percent: metric($memory_status; $memory_value),
+          load_1: metric($load_status; $load_value),
+          cpu_count: metric($cpu_status; $cpu_value),
+          normalized_load: metric($normalized_status; $normalized_value),
+          swap_to_physical_percent: metric($swap_status; $swap_value),
+          high_cost_mcp_processes: metric($process_status; $process_value)
+        },
+        reasons: (
+          if $reasons == "" then [] else ($reasons | split(",")) end
+        )
+      }
+    ')
+else
+  REPORT_JSON=
+fi
+
+if [ "$HOOK_AUDIT" = true ]; then
+  HOOK_INPUT=$(cat)
+  if codex_env_use_jq; then
+    if printf '%s\n' "$HOOK_INPUT" | jq -e '
+      .hook_event_name == "PreToolUse" and
+      (.tool_name == "spawn_agent" or .tool_name == "Agent")
+    ' >/dev/null 2>&1; then
+      HOOK_INPUT_STATUS=valid
+    else
+      HOOK_INPUT_STATUS=invalid
+    fi
+    HOOK_CONTEXT=$(printf \
+      'RESOURCE_ADMISSION mode=audit-only enforcement=false state=%s recommended_max_additional_subagents=%s execution=%s hook_input=%s. This is advisory context; the static session thread cap remains authoritative.' \
+      "$STATE" "$MAX_ADDITIONAL_SUBAGENTS" "$EXECUTION" \
+      "$HOOK_INPUT_STATUS")
+    jq -cn --arg context "$HOOK_CONTEXT" '{
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        additionalContext: $context
+      }
+    }'
+  else
+    printf '%s\n' \
+      '{"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":"RESOURCE_ADMISSION mode=audit-only enforcement=false state=UNKNOWN recommended_max_additional_subagents=0 execution=none hook_input=unvalidated. jq is unavailable; this audit Hook does not deny the tool."}}'
+  fi
+  exit 0
+fi
+
+codex_env_use_jq || codex_env_die "jq is required for resource admission output"
+
+if [ "$OUTPUT_FORMAT" = json ]; then
+  printf '%s\n' "$REPORT_JSON"
+else
+  printf \
+    'RESOURCE-ADMISSION state=%s mode=audit-only enforcement=false max-additional-subagents=%s execution=%s\n' \
+    "$STATE" "$MAX_ADDITIONAL_SUBAGENTS" "$EXECUTION"
+  if [ -n "$REASONS" ]; then
+    printf 'Reasons: %s\n' "$REASONS"
+  fi
+fi

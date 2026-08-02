@@ -5,6 +5,44 @@ public contract at 1.0.0.
 
 ## [Unreleased]
 
+## 1.7.0 - 2026-08-02
+
+### Added
+
+- Added an audit-only `resource-admission` command and exact `PreToolUse`
+  Hook contract for observable subagent resource recommendations.
+- Added deterministic GREEN/YELLOW/RED/UNKNOWN resource fixtures and a public
+  resource-admission contract, schema and ADR.
+- Added an optional bounded `mcp-admission` launch wrapper for root-session
+  `node_repl` and CodeGraph, with atomic PID leases, strict contracts and
+  concurrent fail-closed tests.
+
+### Changed
+
+- Capped the intended MultiAgentV2 topology at one root plus two children and
+  made delegation resource-budget driven.
+- Required user-owned default-agent sources that disable `node_repl` and
+  CodeGraph MCP to redeclare each complete transport; the portable template
+  omits machine paths instead of shipping invalid enabled-only MCP tables.
+- Kept swap pressure diagnostic-only so historical swap use cannot alone hold
+  resource admission below GREEN after memory and load recover.
+
+## 1.6.1 - 2026-08-01
+
+### Added
+
+- Added exact `global-agents` marker examples and a stepwise onboarding path
+  that distinguishes safe opt-in from keeping complex existing rules user-owned.
+- Added regression assertions for actionable missing-target, absent-marker,
+  invalid-marker and conflicting-content remediation.
+
+### Changed
+
+- Plan remediation now presents explicit opt-out and proof-gated opt-in choices
+  without creating files, inserting markers or claiming unknown content.
+- Refined the public `AGENTS.md` template with compact progress reporting,
+  clearer execution gates and explicit observable fallback constraints.
+
 ## 1.6.0 - 2026-08-01
 
 ### Added

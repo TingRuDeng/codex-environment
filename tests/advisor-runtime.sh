@@ -39,7 +39,7 @@ OTHER_DIGEST="sha256:ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
 capabilities=$(runtime capabilities --json)
 printf '%s\n' "$capabilities" | jq -e '
   .protocol_version == 1 and
-  .runtime_version == "1.6.0" and
+  .runtime_version == "1.7.0" and
   .transport_included == false and
   .guarantees.send_once == true and
   .guarantees.unknown_requires_reconciliation == true and
