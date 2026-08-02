@@ -2,7 +2,7 @@
 
 ## 平台
 
-| 能力 | v1.7.1 支持状态 |
+| 能力 | v1.7.2 支持状态 |
 |---|---|
 | macOS arm64 | 支持 |
 | macOS x86_64 | 支持 |
@@ -18,7 +18,7 @@
 | `init` / `import` / `plan` | 否 | `jq`；只有选择 chezmoi managed 目标时才需要 `chezmoi` |
 | `audit` | 否 | `jq` |
 | `advisor-runtime capabilities/status/active/doctor` | 否 | `jq`；不创建状态、不联网 |
-| `resource-admission` | 否 | `jq`；macOS 系统探针，Hook 模式仅追加审计上下文 |
+| `resource-admission` | 否 | `jq`；macOS 系统探针，高成本 MCP 采用精确服务命令计数，Hook 模式仅追加审计上下文 |
 | `mcp-admission status` | 否 | `jq`；只读报告资源状态、受管租约及 best-effort 未受管进程观测，不创建或清理状态 |
 | `mcp-admission run` | 是，仅私有 XDG PID 租约 | `jq`；只约束显式包装的配置式 stdio MCP，不改配置、不杀进程、不重启 Codex |
 | `advisor-runtime` mutation | 是，仅 XDG 哈希账本 | `jq`；不发送 provider 请求或控制浏览器 |

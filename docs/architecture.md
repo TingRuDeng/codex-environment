@@ -156,6 +156,8 @@ CodeGraph root。
 
 `resource-admission` 用无状态探针输出 `GREEN`、`YELLOW`、`RED` 或 `UNKNOWN`。
 必需探针缺失时是 `UNKNOWN`；可选的 swap 和进程探针缺失不会单独使结果未知。
+高成本 MCP 进程只按实际服务命令计数，不因沙箱权限、配置或父命令参数中出现
+`node_repl`/CodeGraph 名称而增加。
 精确的 `PreToolUse` Hook 只在准备调用 `spawn_agent|Agent` 时执行，并且只追加
 `additionalContext`。它不发出 permission decision，因此动态结果当前不是执法门禁。
 详见 ADR-0011。
@@ -165,8 +167,8 @@ CodeGraph root。
 `mcp-admission` 只约束明确经包装器启动的根会话 `node_repl` 与 CodeGraph。它先读取
 `resource-admission` 的整体资源状态，再在共享 XDG state 的短时 `mkdir` 锁内校验
 PID 租约并执行以下上限：`GREEN` 为 2/1，`YELLOW` 为 1/0，`RED` 与 `UNKNOWN`
-为 0/0（顺序均为 `node_repl`/CodeGraph）。交换空间只保留诊断作用；未包装的高成本
-进程仍通过全局进程计数影响资源状态，但不伪装成精确租约。
+为 0/0（顺序均为 `node_repl`/CodeGraph）。交换空间只保留诊断作用；未包装的真实
+高成本服务进程仍通过精确命令计数影响资源状态，但不伪装成精确租约。
 
 `status` 完全只读，并在进程探针可用时分别报告观测总数与未受管数量；`run` 才创建
 私有状态，并在写入最小元数据租约后用 `exec` 替换包装器。ChatGPT App code-mode
@@ -226,7 +228,7 @@ plan digest、备份 manifest 和未漂移目标全部有效。
 
 版本有三个独立轴：
 
-- tool/contract version：语义化版本，当前 `1.7.1`；
+- tool/contract version：语义化版本，当前 `1.7.2`；
 - JSON document `schema_version`：某一文档结构的版本；
 - local `state_schema_version`：本机状态布局，当前为 1。
 
@@ -273,6 +275,8 @@ GitHub workflow 使用固定 commit SHA 的官方 checkout action，并只在 ta
   audit-only 子代理资源建议，以及带原子 PID 租约的根会话 MCP 启动准入。
 - v1.7.1：明确准入只覆盖显式包装的 stdio 启动；ChatGPT App 内置 `node_repl`
   仅以只读进程观测呈现，不计入受管租约。
+- v1.7.2：高成本 MCP 进程探针改为精确服务命令匹配，避免沙箱、配置和父命令参数
+  中的名称造成重复计数与错误降级。
 
 ## 项目级工具策略
 

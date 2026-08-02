@@ -2,6 +2,7 @@
 
 - 状态：Accepted
 - 日期：2026-08-01
+- 探针修订：2026-08-02（v1.7.2）
 
 ## 背景
 
@@ -19,7 +20,9 @@ Codex 同时运行多个任务和子代理时，每个会话可能独立拉起 M
    模板不携带机器路径，也不发布无法解析的 enabled-only MCP 表。
 3. `resource-admission` 只读采集内存空闲比例、归一化一分钟负载，并在可用时采集
    swap/物理内存比例与高成本 MCP 进程数，输出 `GREEN`、`YELLOW`、`RED` 或
-   `UNKNOWN` 建议。
+   `UNKNOWN` 建议。进程计数只匹配实际 `node_repl` 可执行命令和由 Node 启动的
+   `node_modules/.bin/codegraph serve --mcp` 服务；名称仅出现在其他命令参数中不算
+   一个服务实例。
 4. `PreToolUse` Hook 只精确匹配 `spawn_agent|Agent`，仅追加审计上下文，不发出
    permission decision，不阻断工具。
 
@@ -31,6 +34,8 @@ Codex 同时运行多个任务和子代理时，每个会话可能独立拉起 M
 
 - 命令不联网、不写本机状态、不终止进程，也不重启 Codex、代理、Chrome 或 MCP。
 - 缺少必需探针时返回 `UNKNOWN`，但 audit-only Hook 仍以成功状态退出。
+- 进程探针是 exact-command best-effort 观测；未识别的新启动形态不会通过宽泛子串
+  猜测补计，需在取得真实命令证据后更新匹配和回归测试。
 - 不建立跨 Codex 任务的租约、令牌桶或共享 MCP gateway，也不声称能修复上游进程
   生命周期泄漏。
 - CodeGraph 是否初始化仍由各项目显式决定；本 ADR 不批量修改其他仓库。

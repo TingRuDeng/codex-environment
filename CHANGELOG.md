@@ -5,6 +5,16 @@ public contract at 1.0.0.
 
 ## [Unreleased]
 
+## 1.7.2 - 2026-08-02
+
+### Fixed
+
+- Anchored the high-cost MCP process probe to actual `node_repl` and CodeGraph
+  service commands instead of counting names found only in sandbox, worker or
+  configuration arguments.
+- Added a deterministic regression snapshot proving four services are not
+  inflated to the YELLOW threshold by three unrelated command arguments.
+
 ## 1.7.1 - 2026-08-02
 
 ### Added
