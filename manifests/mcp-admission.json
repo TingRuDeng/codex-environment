@@ -1,7 +1,7 @@
 {
   "$schema": "../schemas/mcp-admission-contract.schema.json",
   "schema_version": 1,
-  "contract_version": "1.7.2",
+  "contract_version": "1.8.0",
   "role": "optional-local-root-mcp-admission",
   "command": "codex-environment mcp-admission",
   "mode": "enforcing-launch-wrapper",

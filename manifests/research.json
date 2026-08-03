@@ -1,7 +1,7 @@
 {
   "$schema": "../schemas/research-contract.schema.json",
   "schema_version": 1,
-  "contract_version": "1.7.2",
+  "contract_version": "1.8.0",
   "role": "optional-external-evidence",
   "research_method": {
     "category": "external-evidence-research",

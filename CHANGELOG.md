@@ -5,6 +5,25 @@ public contract at 1.0.0.
 
 ## [Unreleased]
 
+## 1.8.0 - 2026-08-03
+
+### Added
+
+- Added the first repository-managed, shareable Codex skills under
+  `skills/codex`, covering local Codex doctor, advisor routing, lessons capture,
+  repository analysis, review gate and sequential planning/execution workflows.
+- Added local source-tree SHA-256 binding to `manifests/skills.json`; `skill-audit`
+  now rejects source drift even in audit mode.
+- Added the New Mac Agent setup packet to the tracked release payload, including
+  Codex custom-instruction and shared-skill migration boundaries.
+
+### Changed
+
+- Bound shared skill files into `update --check` release input digests, Doctor
+  validation and release-smoke payload checks.
+- Sanitized `codex-local-doctor` for public distribution by removing fixed
+  machine paths and making the optional external-volume check explicit.
+
 ## 1.7.2 - 2026-08-02
 
 ### Fixed
