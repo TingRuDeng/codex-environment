@@ -80,14 +80,68 @@ DESIRED_COUNT=$(jq '.entries | length' "$MANIFEST")
 MISSING_COUNT=0
 UNMANAGED_COUNT=0
 PROVENANCE_COUNT=$(jq '[.entries[] | select(.provenance.status != "verified")] | length' "$MANIFEST")
+LOCAL_SOURCE_COUNT=0
+SOURCE_DRIFT_COUNT=0
 
 AUDIT_TMP=$(mktemp -d "${TMPDIR:-/tmp}/codex-environment-skill-audit.XXXXXX")
 trap 'rm -rf "$AUDIT_TMP"' 0 HUP INT TERM
 ENTRIES_FILE="$AUDIT_TMP/entries.tsv"
 MISSING_FILE="$AUDIT_TMP/missing.tsv"
+LOCAL_SOURCES_FILE="$AUDIT_TMP/local-sources.tsv"
 
 jq -r '.entries[] | [.id, .install_target] | @tsv' "$MANIFEST" >"$ENTRIES_FILE"
 : >"$MISSING_FILE"
+jq -r '
+  .entries[] |
+  select(.desired.source.type == "local") |
+  [
+    .id,
+    .desired.source.locator,
+    .desired.digest,
+    .desired.license,
+    .provenance.status,
+    (.provenance.digest // ""),
+    (.provenance.license // "")
+  ] | @tsv
+' "$MANIFEST" >"$LOCAL_SOURCES_FILE"
+
+while IFS='	' read -r skill_id source_locator desired_digest desired_license provenance_status provenance_digest provenance_license; do
+  [ -n "$skill_id" ] || continue
+  LOCAL_SOURCE_COUNT=$((LOCAL_SOURCE_COUNT + 1))
+  case "$source_locator" in
+    skills/codex/*)
+      ;;
+    *)
+      SOURCE_DRIFT_COUNT=$((SOURCE_DRIFT_COUNT + 1))
+      [ "$VERBOSE" = true ] &&
+        printf 'SOURCE-INVALID %s locator=%s\n' "$skill_id" "$source_locator"
+      continue
+      ;;
+  esac
+  if ! actual_digest=$(codex_env_tree_digest "$ROOT" "$source_locator"); then
+    SOURCE_DRIFT_COUNT=$((SOURCE_DRIFT_COUNT + 1))
+    [ "$VERBOSE" = true ] &&
+      printf 'SOURCE-MISSING %s locator=%s\n' "$skill_id" "$source_locator"
+    continue
+  fi
+  if [ "sha256:$actual_digest" != "$desired_digest" ]; then
+    SOURCE_DRIFT_COUNT=$((SOURCE_DRIFT_COUNT + 1))
+    [ "$VERBOSE" = true ] &&
+      printf 'SOURCE-DRIFT %s expected=%s actual=sha256:%s\n' \
+        "$skill_id" "$desired_digest" "$actual_digest"
+    continue
+  fi
+  if [ "$provenance_status" = verified ] &&
+    { [ "$provenance_digest" != "$desired_digest" ] ||
+      [ "$provenance_license" != "$desired_license" ]; }; then
+    SOURCE_DRIFT_COUNT=$((SOURCE_DRIFT_COUNT + 1))
+    [ "$VERBOSE" = true ] &&
+      printf 'SOURCE-PROVENANCE-DRIFT %s\n' "$skill_id"
+    continue
+  fi
+  [ "$VERBOSE" = true ] &&
+    printf 'SOURCE-OK %s digest=%s\n' "$skill_id" "$desired_digest"
+done <"$LOCAL_SOURCES_FILE"
 
 while IFS='	' read -r skill_id install_target; do
     case "$install_target" in
@@ -138,8 +192,11 @@ if [ "$VERBOSE" = true ] && [ "$MISSING_COUNT" -gt 0 ]; then
   done <"$MISSING_FILE"
 fi
 
-printf 'Skill provenance audit: mode=%s desired=%s missing=%s unmanaged=%s unverified=%s\n' \
-  "$MODE" "$DESIRED_COUNT" "$MISSING_COUNT" "$UNMANAGED_COUNT" "$PROVENANCE_COUNT"
+printf 'Skill provenance audit: mode=%s desired=%s missing=%s unmanaged=%s unverified=%s local_sources=%s source_drift=%s\n' \
+  "$MODE" "$DESIRED_COUNT" "$MISSING_COUNT" "$UNMANAGED_COUNT" \
+  "$PROVENANCE_COUNT" "$LOCAL_SOURCE_COUNT" "$SOURCE_DRIFT_COUNT"
+
+[ "$SOURCE_DRIFT_COUNT" -eq 0 ] || exit 1
 
 if [ "$MODE" = enforce ] &&
   { [ "$MISSING_COUNT" -gt 0 ] || [ "$PROVENANCE_COUNT" -gt 0 ] ||

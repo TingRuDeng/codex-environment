@@ -42,6 +42,7 @@ for required_file in \
   docs/research.md \
   docs/advisors.md \
   docs/advisor-runtime.md \
+  docs/new-mac-agent-setup-packet.md \
   docs/adr/0001-environment-contract-and-safe-reconciliation.md \
   docs/adr/0002-controlled-managed-target-transactions.md \
   docs/adr/0003-stable-compatibility-and-release-contract.md \
@@ -103,10 +104,20 @@ for required_file in \
   scripts/advisor-runtime \
   scripts/resource-admission \
   scripts/mcp-admission \
+  scripts/skill-audit \
   scripts/lib/common.sh \
   scripts/lib/managed-section.sh \
   scripts/lib/ownership-proof.sh \
-  scripts/lib/transaction.sh; do
+  scripts/lib/transaction.sh \
+  skills/codex/chatgpt-pro-advisor-router/SKILL.md \
+  skills/codex/codex-local-doctor/SKILL.md \
+  skills/codex/codex-local-doctor/scripts/doctor.py \
+  skills/codex/lessons-capture/SKILL.md \
+  skills/codex/repo-analyze/SKILL.md \
+  skills/codex/review-gate/SKILL.md \
+  skills/codex/seq-deep-interview/SKILL.md \
+  skills/codex/seq-execute/SKILL.md \
+  skills/codex/seq-ralplan/SKILL.md; do
   if [ -f "$ROOT/$required_file" ]; then
     pass "required file: $required_file"
   else
@@ -1075,6 +1086,12 @@ if codex_env_use_jq; then
     fail "skill manifest invariants"
   fi
 
+  if "$ROOT/scripts/skill-audit" >/dev/null; then
+    pass "shared skill source digests"
+  else
+    fail "shared skill source digests"
+  fi
+
   if jq -e '
     .schema_version == 1 and
     (.tool_version | type == "string" and
@@ -1367,6 +1384,7 @@ for executable_file in \
   scripts/advisor-runtime \
   scripts/resource-admission \
   scripts/mcp-admission \
+  scripts/skill-audit \
   scripts/doctor; do
   if [ -x "$ROOT/$executable_file" ]; then
     pass "executable command: $executable_file"
@@ -1375,7 +1393,7 @@ for executable_file in \
   fi
 done
 
-for portable_relative in manifests migrations profiles chezmoi templates; do
+for portable_relative in manifests migrations profiles chezmoi templates skills; do
   portable_path="$ROOT/$portable_relative"
   forbidden_names=$(find "$portable_path" -type f \
     \( -name 'auth.json' -o -name '*.pem' -o -name '*.key' -o -name '*.p12' \

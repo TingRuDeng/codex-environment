@@ -45,6 +45,7 @@ validate_release_tree() {
     Brewfile \
     docs/architecture.md \
     docs/releases.md \
+    docs/new-mac-agent-setup-packet.md \
     docs/adr/0010-managed-section-ownership-proof-v2.md \
     docs/adr/0011-audit-only-resource-admission.md \
     docs/adr/0012-bounded-root-mcp-admission.md \
@@ -166,6 +167,57 @@ validate_release_tree() {
     )
   ' "$release_root/manifests/skills.json" >/dev/null ||
     return 1
+  release_skill_tmp=$(
+    mktemp -d "${TMPDIR:-/tmp}/codex-environment-skill-sources.XXXXXX"
+  ) || return 1
+  release_skill_sources="$release_skill_tmp/local-sources.tsv"
+  if ! jq -r '
+    .entries[] |
+    select(.desired.source.type == "local") |
+    [
+      .id,
+      .desired.source.locator,
+      .desired.digest,
+      .desired.license,
+      .provenance.status,
+      (.provenance.digest // ""),
+      (.provenance.license // "")
+    ] | @tsv
+  ' "$release_root/manifests/skills.json" >"$release_skill_sources"; then
+    rm -rf "$release_skill_tmp"
+    return 1
+  fi
+  release_skill_sources_valid=true
+  while IFS='	' read -r skill_id source_locator desired_digest desired_license provenance_status provenance_digest provenance_license; do
+    [ -n "$skill_id" ] || continue
+    case "$source_locator" in
+      skills/codex/*)
+        ;;
+      *)
+        release_skill_sources_valid=false
+        break
+        ;;
+    esac
+    release_actual_digest=$(
+      codex_env_tree_digest "$release_root" "$source_locator"
+    ) || {
+      release_skill_sources_valid=false
+      break
+    }
+    if [ "sha256:$release_actual_digest" != "$desired_digest" ]; then
+      release_skill_sources_valid=false
+      break
+    fi
+    if [ "$provenance_status" = verified ]; then
+      if [ "$provenance_digest" != "$desired_digest" ] ||
+        [ "$provenance_license" != "$desired_license" ]; then
+        release_skill_sources_valid=false
+        break
+      fi
+    fi
+  done <"$release_skill_sources"
+  rm -rf "$release_skill_tmp"
+  [ "$release_skill_sources_valid" = true ] || return 1
   jq -e '
     .schema_version == 1 and
     (.name | type == "string" and length > 0) and
@@ -1037,6 +1089,7 @@ for release_side in current candidate; do
     Brewfile \
     docs/architecture.md \
     docs/releases.md \
+    docs/new-mac-agent-setup-packet.md \
     docs/adr/0010-managed-section-ownership-proof-v2.md \
     docs/adr/0011-audit-only-resource-admission.md \
     docs/adr/0012-bounded-root-mcp-admission.md \
@@ -1105,6 +1158,23 @@ for release_side in current candidate; do
     printf '%s\t%s\n' \
       "$release_file" "$release_digest" >>"$release_inputs_raw"
   done
+  if [ -d "$release_root/skills" ]; then
+    (
+      CDPATH= cd -P -- "$release_root" ||
+        exit 1
+      find skills -type f ! -name '.DS_Store' -print | LC_ALL=C sort
+    ) >"$UPDATE_TMP/$release_side-skill-files.tsv"
+    while IFS= read -r release_skill_file; do
+      [ -n "$release_skill_file" ] || continue
+      release_digest=$(
+        codex_env_sha256_file "$release_root/$release_skill_file"
+      ) || codex_env_die "unable to digest shared skill input"
+      printf '%s/%s\t%s\n' \
+        "$release_side" "$release_skill_file" "$release_digest" >>"$INPUTS_RAW"
+      printf '%s\t%s\n' \
+        "$release_skill_file" "$release_digest" >>"$release_inputs_raw"
+    done <"$UPDATE_TMP/$release_side-skill-files.tsv"
+  fi
   release_migration_rows="$UPDATE_TMP/$release_side-migrations.tsv"
   jq -r '.migrations[] | .script' \
     "$release_root/migrations/registry.json" >"$release_migration_rows"

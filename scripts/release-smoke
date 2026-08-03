@@ -131,6 +131,7 @@ done
 
 for required_payload in \
   docs/architecture.md \
+  docs/new-mac-agent-setup-packet.md \
   docs/adr/0010-managed-section-ownership-proof-v2.md \
   docs/adr/0011-audit-only-resource-admission.md \
   docs/adr/0012-bounded-root-mcp-admission.md \
@@ -142,7 +143,11 @@ for required_payload in \
   schemas/resource-admission-contract.schema.json \
   schemas/mcp-admission-contract.schema.json \
   schemas/mcp-admission-lease.schema.json \
-  scripts/lib/ownership-proof.sh; do
+  scripts/lib/ownership-proof.sh \
+  skills/codex/chatgpt-pro-advisor-router/SKILL.md \
+  skills/codex/codex-local-doctor/SKILL.md \
+  skills/codex/codex-local-doctor/scripts/doctor.py \
+  skills/codex/seq-execute/SKILL.md; do
   [ -f "$PACKAGE_ROOT/$required_payload" ] &&
     [ ! -L "$PACKAGE_ROOT/$required_payload" ] ||
     codex_env_die \

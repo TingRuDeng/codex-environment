@@ -145,6 +145,9 @@ codex_env_tree_scan_pattern() {
 
   if ! find "$codex_env_scan_root" \
     -path "$codex_env_scan_root/.git" -prune -o \
+    -path "$codex_env_scan_root/artifacts" -prune -o \
+    -path "$codex_env_scan_root/dist" -prune -o \
+    -path "$codex_env_scan_root/state" -prune -o \
     -type f -exec sh -c '
       pattern=$1
       found=$2
@@ -258,6 +261,59 @@ codex_env_sha256_file() {
     return
   fi
   return 127
+}
+
+codex_env_repo_relative_path_is_safe() {
+  codex_env_relative_path=$1
+  case "$codex_env_relative_path" in
+    "" | "." | /* | *"/../"* | "../"* | *"/.." | *"//"* | *"/./"* | "./"*)
+      return 1
+      ;;
+  esac
+  printf '%s\n' "$codex_env_relative_path" |
+    grep -E '^[A-Za-z0-9._/-]+$' >/dev/null 2>&1
+}
+
+codex_env_tree_digest() {
+  codex_env_tree_root=$1
+  codex_env_tree_relative=$2
+  codex_env_repo_relative_path_is_safe "$codex_env_tree_relative" ||
+    return 1
+  [ -d "$codex_env_tree_root/$codex_env_tree_relative" ] ||
+    return 1
+
+  codex_env_tree_tmp=$(mktemp \
+    "${TMPDIR:-/tmp}/codex-environment-tree-digest.XXXXXX") || return 1
+  if ! (
+    CDPATH= cd -P -- "$codex_env_tree_root/$codex_env_tree_relative" ||
+      exit 1
+    find . -type f ! -name '.DS_Store' -print |
+      LC_ALL=C sort |
+      while IFS= read -r codex_env_tree_file; do
+        codex_env_tree_file=${codex_env_tree_file#./}
+        [ -n "$codex_env_tree_file" ] || continue
+        codex_env_tree_file_digest=$(
+          codex_env_sha256_file "$codex_env_tree_file"
+        ) || exit 1
+        codex_env_tree_file_size=$(
+          codex_env_file_size "$codex_env_tree_file"
+        ) || exit 1
+        printf '%s\t%s\t%s\n' \
+          "$codex_env_tree_file_digest" \
+          "$codex_env_tree_file_size" \
+          "$codex_env_tree_file"
+      done
+  ) >"$codex_env_tree_tmp"; then
+    rm -f "$codex_env_tree_tmp"
+    return 1
+  fi
+  codex_env_tree_digest_value=$(codex_env_sha256_file "$codex_env_tree_tmp") ||
+    {
+      rm -f "$codex_env_tree_tmp"
+      return 1
+    }
+  rm -f "$codex_env_tree_tmp"
+  printf '%s\n' "$codex_env_tree_digest_value"
 }
 
 codex_env_file_mode() {

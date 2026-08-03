@@ -48,7 +48,7 @@ pass "doctor validates the pre-jq bootstrap path with plutil"
 
 jq -e '
   .schema_version == 1 and
-  .contract_version == "1.7.2" and
+  .contract_version == "1.8.0" and
   .role == "optional-local-subagent-resource-admission" and
   .command == "codex-environment resource-admission" and
   .mode == "audit-only" and
@@ -90,7 +90,7 @@ jq -e '
 
 jq -e '
   .schema_version == 1 and
-  .contract_version == "1.7.2" and
+  .contract_version == "1.8.0" and
   .role == "optional-local-root-mcp-admission" and
   .command == "codex-environment mcp-admission" and
   .mode == "enforcing-launch-wrapper" and
@@ -247,7 +247,7 @@ pass "resource admission states and audit-only Hook are deterministic"
 
 jq -e '
   .schema_version == 1 and
-  .contract_version == "1.7.2" and
+  .contract_version == "1.8.0" and
   .role == "optional-external-evidence" and
   .research_method.reference_implementation == "chatgpt-deep-research" and
   .runtime.core_required == false and
@@ -273,7 +273,7 @@ jq -e '
   fail "optional research contract widened the runtime or authority boundary"
 jq -e '
   .schema_version == 1 and
-  .contract_version == "1.7.2" and
+  .contract_version == "1.8.0" and
   .role == "optional-external-advisor" and
   .binding.project_label_source == "exact-local-project-label" and
   .binding.title_template == "<PROJECT_LABEL>-<ADVISOR_TYPE>" and
@@ -551,6 +551,20 @@ if "$ROOT/scripts/skill-audit" \
   fail "skill audit accepted an invalid install target"
 fi
 pass "skill audit rejects invalid manifest entries"
+
+SKILL_DRIFT_MANIFEST="$TEST_TMP/skill-source-drift.json"
+jq '
+  .entries = [
+    (.entries[] | select(.id == "seq-execute") |
+      .desired.digest = "sha256:0000000000000000000000000000000000000000000000000000000000000000" |
+      .provenance.digest = "sha256:0000000000000000000000000000000000000000000000000000000000000000")
+  ]
+' "$ROOT/manifests/skills.json" >"$SKILL_DRIFT_MANIFEST"
+if "$ROOT/scripts/skill-audit" \
+  --manifest "$SKILL_DRIFT_MANIFEST" >/dev/null 2>&1; then
+  fail "skill audit accepted local source digest drift"
+fi
+pass "skill audit rejects local source digest drift"
 
 before_count=$(find "$TEST_TMP" -mindepth 1 -print | wc -l | tr -d ' ')
 
@@ -1189,7 +1203,7 @@ jq -e '
 jq -e '
   .schema_version == 1 and
   .state_schema_version == 1 and
-  .created_by_version == "1.7.2"
+  .created_by_version == "1.8.0"
 ' "$SUCCESS_STATE/state-metadata.json" >/dev/null ||
   fail "successful apply did not record state compatibility metadata"
 jq -e '
@@ -2590,8 +2604,8 @@ V10_UPDATE=$(
 )
 printf '%s\n' "$V10_UPDATE" | jq -e '
   .mode == "read-only" and
-  .current.version == "1.7.2" and
-  .candidate.version == "1.7.2" and
+  .current.version == "1.8.0" and
+  .candidate.version == "1.8.0" and
   .condition == "Ready" and
   .action == "none" and
   .state.compatible == true and
@@ -2631,6 +2645,8 @@ cp "$ROOT/VERSION" "$CANDIDATE/VERSION"
 cp "$ROOT/Brewfile" "$CANDIDATE/Brewfile"
 cp "$ROOT/docs/architecture.md" "$CANDIDATE/docs/architecture.md"
 cp "$ROOT/docs/releases.md" "$CANDIDATE/docs/releases.md"
+cp "$ROOT/docs/new-mac-agent-setup-packet.md" \
+  "$CANDIDATE/docs/new-mac-agent-setup-packet.md"
 cp "$ROOT/docs/adr/0010-managed-section-ownership-proof-v2.md" \
   "$CANDIDATE/docs/adr/0010-managed-section-ownership-proof-v2.md"
 cp "$ROOT/docs/adr/0011-audit-only-resource-admission.md" \
@@ -2669,6 +2685,7 @@ cp "$ROOT/templates/deep-research-request.md" \
   "$CANDIDATE/templates/deep-research-request.md"
 cp "$ROOT/templates/advisory-request.md" \
   "$CANDIDATE/templates/advisory-request.md"
+cp -R "$ROOT/skills" "$CANDIDATE/"
 cp "$ROOT/scripts/plan" "$CANDIDATE/scripts/plan"
 cp "$ROOT/scripts/codex-environment" "$CANDIDATE/scripts/codex-environment"
 cp "$ROOT/scripts/advisor-runtime" "$CANDIDATE/scripts/advisor-runtime"
@@ -2738,8 +2755,8 @@ if HOME="$V10_CASE/home" \
   fail "update accepted different release inputs under the current version"
 fi
 jq -e '
-  .current.version == "1.7.2" and
-  .candidate.version == "1.7.2" and
+  .current.version == "1.8.0" and
+  .candidate.version == "1.8.0" and
   .condition == "Blocked" and
   .action == "blocked" and
   .explanation.risk == "high"
@@ -2749,40 +2766,40 @@ cp "$ROOT/manifests/skills.json" \
   "$CANDIDATE/manifests/skills.json"
 pass "same-version release input drift fails closed"
 
-printf '1.8.0\n' >"$CANDIDATE/VERSION"
-jq '.contract_version = "1.8.0"' \
+printf '1.8.1\n' >"$CANDIDATE/VERSION"
+jq '.contract_version = "1.8.1"' \
   "$CANDIDATE/manifests/environment.json" \
   >"$CANDIDATE/manifests/environment.next.json"
 mv "$CANDIDATE/manifests/environment.next.json" \
   "$CANDIDATE/manifests/environment.json"
 jq '
-  .tool_version = "1.8.0" |
-  .contract_version = "1.8.0"
+  .tool_version = "1.8.1" |
+  .contract_version = "1.8.1"
 ' "$CANDIDATE/manifests/compatibility.json" \
   >"$CANDIDATE/manifests/compatibility.next.json"
 mv "$CANDIDATE/manifests/compatibility.next.json" \
   "$CANDIDATE/manifests/compatibility.json"
-jq '.contract_version = "1.8.0"' \
+jq '.contract_version = "1.8.1"' \
   "$CANDIDATE/manifests/research.json" \
   >"$CANDIDATE/manifests/research.next.json"
 mv "$CANDIDATE/manifests/research.next.json" \
   "$CANDIDATE/manifests/research.json"
-jq '.contract_version = "1.8.0"' \
+jq '.contract_version = "1.8.1"' \
   "$CANDIDATE/manifests/advisor.json" \
   >"$CANDIDATE/manifests/advisor.next.json"
 mv "$CANDIDATE/manifests/advisor.next.json" \
   "$CANDIDATE/manifests/advisor.json"
-jq '.contract_version = "1.8.0"' \
+jq '.contract_version = "1.8.1"' \
   "$CANDIDATE/manifests/advisor-runtime.json" \
   >"$CANDIDATE/manifests/advisor-runtime.next.json"
 mv "$CANDIDATE/manifests/advisor-runtime.next.json" \
   "$CANDIDATE/manifests/advisor-runtime.json"
-jq '.contract_version = "1.8.0"' \
+jq '.contract_version = "1.8.1"' \
   "$CANDIDATE/manifests/resource-admission.json" \
   >"$CANDIDATE/manifests/resource-admission.next.json"
 mv "$CANDIDATE/manifests/resource-admission.next.json" \
   "$CANDIDATE/manifests/resource-admission.json"
-jq '.contract_version = "1.8.0"' \
+jq '.contract_version = "1.8.1"' \
   "$CANDIDATE/manifests/mcp-admission.json" \
   >"$CANDIDATE/manifests/mcp-admission.next.json"
 mv "$CANDIDATE/manifests/mcp-admission.next.json" \
@@ -2796,8 +2813,8 @@ CANDIDATE_UPDATE=$(
     "$ROOT/scripts/update" --check --candidate "$CANDIDATE" --json
 )
 printf '%s\n' "$CANDIDATE_UPDATE" | jq -e '
-  .current.version == "1.7.2" and
-  .candidate.version == "1.8.0" and
+  .current.version == "1.8.0" and
+  .candidate.version == "1.8.1" and
   .condition == "Ready" and
   .action == "upgrade" and
   .state.compatible == true
@@ -3239,7 +3256,18 @@ for release_smoke_source in \
   schemas/mcp-admission-lease.schema.json \
   docs/adr/0010-managed-section-ownership-proof-v2.md \
   docs/adr/0011-audit-only-resource-admission.md \
-  docs/adr/0012-bounded-root-mcp-admission.md; do
+  docs/adr/0012-bounded-root-mcp-admission.md \
+  docs/new-mac-agent-setup-packet.md \
+  skills/codex/chatgpt-pro-advisor-router/references/manual-setup-package.md \
+  skills/codex/chatgpt-pro-advisor-router/SKILL.md \
+  skills/codex/codex-local-doctor/SKILL.md \
+  skills/codex/codex-local-doctor/scripts/doctor.py \
+  skills/codex/lessons-capture/SKILL.md \
+  skills/codex/repo-analyze/SKILL.md \
+  skills/codex/review-gate/SKILL.md \
+  skills/codex/seq-deep-interview/SKILL.md \
+  skills/codex/seq-execute/SKILL.md \
+  skills/codex/seq-ralplan/SKILL.md; do
   if ! git -C "$ROOT" ls-files --error-unmatch \
     "$release_smoke_source" >/dev/null 2>&1; then
     printf '%s\0' "$release_smoke_source" >>"$RELEASE_SMOKE_FILES"

@@ -2,7 +2,7 @@
 
 ## 平台
 
-| 能力 | v1.7.2 支持状态 |
+| 能力 | v1.8.0 支持状态 |
 |---|---|
 | macOS arm64 | 支持 |
 | macOS x86_64 | 支持 |
@@ -17,6 +17,7 @@
 | `inventory` | 否 | 系统命令；可选工具和工作区 marker 仅检测，不安装或启用 |
 | `init` / `import` / `plan` | 否 | `jq`；只有选择 chezmoi managed 目标时才需要 `chezmoi` |
 | `audit` | 否 | `jq` |
+| `skill-audit` | 否 | `jq`；校验共享 skill manifest，并对仓库内 local source tree 做 SHA-256 漂移检查 |
 | `advisor-runtime capabilities/status/active/doctor` | 否 | `jq`；不创建状态、不联网 |
 | `resource-admission` | 否 | `jq`；macOS 系统探针，高成本 MCP 采用精确服务命令计数，Hook 模式仅追加审计上下文 |
 | `mcp-admission status` | 否 | `jq`；只读报告资源状态、受管租约及 best-effort 未受管进程观测，不创建或清理状态 |
@@ -56,6 +57,7 @@ v1.6 的 `global-agents` 使用 exact-line marker 和 ownership proof v2。首�
 | 插件/MCP 服务 | 否 | 运行态与账号态不属于本项目 |
 | 子代理资源准入 | 否 | 静态总线程上限 3；动态状态第一阶段仅 audit-only |
 | 根会话 MCP 准入 | 否 | 可选本地包装器；只有显式接入的 stdio `node_repl`/CodeGraph 受精确实例上限约束；ChatGPT App 内置 `node_repl` 仅观测 |
+| 共享 Codex skills | 否 | 仓库只分发脱敏源码和 manifest 摘要；目标机器安装仍需显式采用，不迁移整个 `~/.codex/skills` |
 
 因此，无法使用 ChatGPT Pro 或 Deep Research 的用户不会失去本项目的计划、对账、受控写入、回滚、兼容检查或发布校验能力。
 
@@ -66,6 +68,7 @@ v1.x 内保持兼容的公共面：
 - ownership：`managed`、`merged`、`imported`、`ignored`；
 - condition：`Ready`、`Drifted`、`Conflict`、`Missing`、`Blocked`；
 - plan、profile、environment、inventory、Skill provenance 和 run state schema v1；
+- 共享 skill local source 的 SHA-256 绑定和 source drift 拒绝；
 - backup manifest schema v1 继续可读，v2 表达有序 managed-section target/proof 事务；
 - managed-section ownership proof schema v1 继续分发，v2 用于新认领与更新；
 - plan 中可选的逻辑 source evidence；不含源内容和绝对路径；
