@@ -5,6 +5,20 @@ public contract at 1.0.0.
 
 ## [Unreleased]
 
+## 1.8.1 - 2026-08-04
+
+### Added
+
+- Added shareable `systematic-debugging` and `verification-before-completion`
+  skills to the Codex skill manifest.
+
+### Changed
+
+- Replaced stale `superpowers:*` references in the shared debugging skill with
+  current Codex skill naming and an inline bugfix regression-test rule.
+- Extended `skill-audit` to reject legacy `superpowers:` references in shared
+  skill sources.
+
 ## 1.8.0 - 2026-08-03
 
 ### Added

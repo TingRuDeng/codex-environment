@@ -82,6 +82,7 @@ UNMANAGED_COUNT=0
 PROVENANCE_COUNT=$(jq '[.entries[] | select(.provenance.status != "verified")] | length' "$MANIFEST")
 LOCAL_SOURCE_COUNT=0
 SOURCE_DRIFT_COUNT=0
+LEGACY_REF_COUNT=0
 
 AUDIT_TMP=$(mktemp -d "${TMPDIR:-/tmp}/codex-environment-skill-audit.XXXXXX")
 trap 'rm -rf "$AUDIT_TMP"' 0 HUP INT TERM
@@ -143,6 +144,19 @@ while IFS='	' read -r skill_id source_locator desired_digest desired_license pro
     printf 'SOURCE-OK %s digest=%s\n' "$skill_id" "$desired_digest"
 done <"$LOCAL_SOURCES_FILE"
 
+if [ -d "$ROOT/skills/codex" ]; then
+  LEGACY_REFS_FILE="$AUDIT_TMP/legacy-refs.txt"
+  if find "$ROOT/skills/codex" -type f -exec grep -Hn 'superpowers:' {} + \
+    >"$LEGACY_REFS_FILE" 2>/dev/null; then
+    LEGACY_REF_COUNT=$(wc -l <"$LEGACY_REFS_FILE" | tr -d ' ')
+    if [ "$VERBOSE" = true ]; then
+      while IFS= read -r legacy_ref; do
+        printf 'LEGACY-REF %s\n' "$legacy_ref"
+      done <"$LEGACY_REFS_FILE"
+    fi
+  fi
+fi
+
 while IFS='	' read -r skill_id install_target; do
     case "$install_target" in
       codex)
@@ -192,11 +206,13 @@ if [ "$VERBOSE" = true ] && [ "$MISSING_COUNT" -gt 0 ]; then
   done <"$MISSING_FILE"
 fi
 
-printf 'Skill provenance audit: mode=%s desired=%s missing=%s unmanaged=%s unverified=%s local_sources=%s source_drift=%s\n' \
+printf 'Skill provenance audit: mode=%s desired=%s missing=%s unmanaged=%s unverified=%s local_sources=%s source_drift=%s legacy_refs=%s\n' \
   "$MODE" "$DESIRED_COUNT" "$MISSING_COUNT" "$UNMANAGED_COUNT" \
-  "$PROVENANCE_COUNT" "$LOCAL_SOURCE_COUNT" "$SOURCE_DRIFT_COUNT"
+  "$PROVENANCE_COUNT" "$LOCAL_SOURCE_COUNT" "$SOURCE_DRIFT_COUNT" \
+  "$LEGACY_REF_COUNT"
 
 [ "$SOURCE_DRIFT_COUNT" -eq 0 ] || exit 1
+[ "$LEGACY_REF_COUNT" -eq 0 ] || exit 1
 
 if [ "$MODE" = enforce ] &&
   { [ "$MISSING_COUNT" -gt 0 ] || [ "$PROVENANCE_COUNT" -gt 0 ] ||

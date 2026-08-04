@@ -15,16 +15,16 @@
           "type": "local",
           "locator": "skills/codex/chatgpt-pro-advisor-router"
         },
-        "ref": "repo-v1.8.0",
-        "version": "1.8.0",
+        "ref": "repo-v1.8.1",
+        "version": "1.8.1",
         "digest": "sha256:03ac7a013de1b0685d9b39bd414f1498a608fd60fab57d5e62c7d9ebe6558a29",
         "license": "MIT"
       },
       "provenance": {
-        "resolved_ref": "repo:skills/codex/chatgpt-pro-advisor-router@v1.8.0",
+        "resolved_ref": "repo:skills/codex/chatgpt-pro-advisor-router@v1.8.1",
         "digest": "sha256:03ac7a013de1b0685d9b39bd414f1498a608fd60fab57d5e62c7d9ebe6558a29",
         "license": "MIT",
-        "verified_at": "2026-08-03T00:00:00Z",
+        "verified_at": "2026-08-04T00:00:00Z",
         "status": "verified"
       }
     },
@@ -37,16 +37,16 @@
           "type": "local",
           "locator": "skills/codex/codex-local-doctor"
         },
-        "ref": "repo-v1.8.0",
-        "version": "1.8.0",
+        "ref": "repo-v1.8.1",
+        "version": "1.8.1",
         "digest": "sha256:f345391f0bc4cc68f9d4200b35206f9a5040c7072b8ff55a21e2e6a159c62e96",
         "license": "MIT"
       },
       "provenance": {
-        "resolved_ref": "repo:skills/codex/codex-local-doctor@v1.8.0",
+        "resolved_ref": "repo:skills/codex/codex-local-doctor@v1.8.1",
         "digest": "sha256:f345391f0bc4cc68f9d4200b35206f9a5040c7072b8ff55a21e2e6a159c62e96",
         "license": "MIT",
-        "verified_at": "2026-08-03T00:00:00Z",
+        "verified_at": "2026-08-04T00:00:00Z",
         "status": "verified"
       }
     },
@@ -59,16 +59,16 @@
           "type": "local",
           "locator": "skills/codex/lessons-capture"
         },
-        "ref": "repo-v1.8.0",
-        "version": "1.8.0",
+        "ref": "repo-v1.8.1",
+        "version": "1.8.1",
         "digest": "sha256:6d0253b385eefeae3df739dc7c6806b684219bbb492ad89fb3ca74fcab3d226c",
         "license": "MIT"
       },
       "provenance": {
-        "resolved_ref": "repo:skills/codex/lessons-capture@v1.8.0",
+        "resolved_ref": "repo:skills/codex/lessons-capture@v1.8.1",
         "digest": "sha256:6d0253b385eefeae3df739dc7c6806b684219bbb492ad89fb3ca74fcab3d226c",
         "license": "MIT",
-        "verified_at": "2026-08-03T00:00:00Z",
+        "verified_at": "2026-08-04T00:00:00Z",
         "status": "verified"
       }
     },
@@ -81,16 +81,16 @@
           "type": "local",
           "locator": "skills/codex/repo-analyze"
         },
-        "ref": "repo-v1.8.0",
-        "version": "1.8.0",
+        "ref": "repo-v1.8.1",
+        "version": "1.8.1",
         "digest": "sha256:0c0d7d8323888a3caa1e73944397f7daed111c7657e92c49ac922fd76ec47ef9",
         "license": "MIT"
       },
       "provenance": {
-        "resolved_ref": "repo:skills/codex/repo-analyze@v1.8.0",
+        "resolved_ref": "repo:skills/codex/repo-analyze@v1.8.1",
         "digest": "sha256:0c0d7d8323888a3caa1e73944397f7daed111c7657e92c49ac922fd76ec47ef9",
         "license": "MIT",
-        "verified_at": "2026-08-03T00:00:00Z",
+        "verified_at": "2026-08-04T00:00:00Z",
         "status": "verified"
       }
     },
@@ -103,16 +103,16 @@
           "type": "local",
           "locator": "skills/codex/review-gate"
         },
-        "ref": "repo-v1.8.0",
-        "version": "1.8.0",
+        "ref": "repo-v1.8.1",
+        "version": "1.8.1",
         "digest": "sha256:06cf380433b39a755a319f2d3d2a54f484bef6e0069e98defb5b30b2c0955bce",
         "license": "MIT"
       },
       "provenance": {
-        "resolved_ref": "repo:skills/codex/review-gate@v1.8.0",
+        "resolved_ref": "repo:skills/codex/review-gate@v1.8.1",
         "digest": "sha256:06cf380433b39a755a319f2d3d2a54f484bef6e0069e98defb5b30b2c0955bce",
         "license": "MIT",
-        "verified_at": "2026-08-03T00:00:00Z",
+        "verified_at": "2026-08-04T00:00:00Z",
         "status": "verified"
       }
     },
@@ -125,16 +125,16 @@
           "type": "local",
           "locator": "skills/codex/seq-deep-interview"
         },
-        "ref": "repo-v1.8.0",
-        "version": "1.8.0",
+        "ref": "repo-v1.8.1",
+        "version": "1.8.1",
         "digest": "sha256:993c220191a261116ed42f9b4254cad8a1e75916276e1f3bff786ebd22c47a5c",
         "license": "MIT"
       },
       "provenance": {
-        "resolved_ref": "repo:skills/codex/seq-deep-interview@v1.8.0",
+        "resolved_ref": "repo:skills/codex/seq-deep-interview@v1.8.1",
         "digest": "sha256:993c220191a261116ed42f9b4254cad8a1e75916276e1f3bff786ebd22c47a5c",
         "license": "MIT",
-        "verified_at": "2026-08-03T00:00:00Z",
+        "verified_at": "2026-08-04T00:00:00Z",
         "status": "verified"
       }
     },
@@ -147,16 +147,16 @@
           "type": "local",
           "locator": "skills/codex/seq-execute"
         },
-        "ref": "repo-v1.8.0",
-        "version": "1.8.0",
+        "ref": "repo-v1.8.1",
+        "version": "1.8.1",
         "digest": "sha256:26e5577339ff831745aad4d5c70d3dabfd68c04490c87ef12852a6b6b6a13d71",
         "license": "MIT"
       },
       "provenance": {
-        "resolved_ref": "repo:skills/codex/seq-execute@v1.8.0",
+        "resolved_ref": "repo:skills/codex/seq-execute@v1.8.1",
         "digest": "sha256:26e5577339ff831745aad4d5c70d3dabfd68c04490c87ef12852a6b6b6a13d71",
         "license": "MIT",
-        "verified_at": "2026-08-03T00:00:00Z",
+        "verified_at": "2026-08-04T00:00:00Z",
         "status": "verified"
       }
     },
@@ -169,16 +169,60 @@
           "type": "local",
           "locator": "skills/codex/seq-ralplan"
         },
-        "ref": "repo-v1.8.0",
-        "version": "1.8.0",
+        "ref": "repo-v1.8.1",
+        "version": "1.8.1",
         "digest": "sha256:866b9b1974645346855dac987c2b8682b0430aa352367db4812739a7123780bc",
         "license": "MIT"
       },
       "provenance": {
-        "resolved_ref": "repo:skills/codex/seq-ralplan@v1.8.0",
+        "resolved_ref": "repo:skills/codex/seq-ralplan@v1.8.1",
         "digest": "sha256:866b9b1974645346855dac987c2b8682b0430aa352367db4812739a7123780bc",
         "license": "MIT",
-        "verified_at": "2026-08-03T00:00:00Z",
+        "verified_at": "2026-08-04T00:00:00Z",
+        "status": "verified"
+      }
+    },
+    {
+      "id": "systematic-debugging",
+      "install_target": "codex",
+      "ownership": "managed",
+      "desired": {
+        "source": {
+          "type": "local",
+          "locator": "skills/codex/systematic-debugging"
+        },
+        "ref": "repo-v1.8.1",
+        "version": "1.8.1",
+        "digest": "sha256:1cb713d825bd43b51542ec8ba0954f21c8bb045a8907eec54c3d65df275aef54",
+        "license": "MIT"
+      },
+      "provenance": {
+        "resolved_ref": "repo:skills/codex/systematic-debugging@v1.8.1",
+        "digest": "sha256:1cb713d825bd43b51542ec8ba0954f21c8bb045a8907eec54c3d65df275aef54",
+        "license": "MIT",
+        "verified_at": "2026-08-04T00:00:00Z",
+        "status": "verified"
+      }
+    },
+    {
+      "id": "verification-before-completion",
+      "install_target": "codex",
+      "ownership": "managed",
+      "desired": {
+        "source": {
+          "type": "local",
+          "locator": "skills/codex/verification-before-completion"
+        },
+        "ref": "repo-v1.8.1",
+        "version": "1.8.1",
+        "digest": "sha256:5cdd47d0458fec9333173af250c78acc529219f6f938e71798aeffcc17ee99da",
+        "license": "MIT"
+      },
+      "provenance": {
+        "resolved_ref": "repo:skills/codex/verification-before-completion@v1.8.1",
+        "digest": "sha256:5cdd47d0458fec9333173af250c78acc529219f6f938e71798aeffcc17ee99da",
+        "license": "MIT",
+        "verified_at": "2026-08-04T00:00:00Z",
         "status": "verified"
       }
     }

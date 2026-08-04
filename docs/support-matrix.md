@@ -2,7 +2,7 @@
 
 ## 平台
 
-| 能力 | v1.8.0 支持状态 |
+| 能力 | v1.8.1 支持状态 |
 |---|---|
 | macOS arm64 | 支持 |
 | macOS x86_64 | 支持 |
@@ -17,7 +17,7 @@
 | `inventory` | 否 | 系统命令；可选工具和工作区 marker 仅检测，不安装或启用 |
 | `init` / `import` / `plan` | 否 | `jq`；只有选择 chezmoi managed 目标时才需要 `chezmoi` |
 | `audit` | 否 | `jq` |
-| `skill-audit` | 否 | `jq`；校验共享 skill manifest，并对仓库内 local source tree 做 SHA-256 漂移检查 |
+| `skill-audit` | 否 | `jq`；校验共享 skill manifest，并对仓库内 local source tree 做 SHA-256 漂移和旧 `superpowers:` 引用检查 |
 | `advisor-runtime capabilities/status/active/doctor` | 否 | `jq`；不创建状态、不联网 |
 | `resource-admission` | 否 | `jq`；macOS 系统探针，高成本 MCP 采用精确服务命令计数，Hook 模式仅追加审计上下文 |
 | `mcp-admission status` | 否 | `jq`；只读报告资源状态、受管租约及 best-effort 未受管进程观测，不创建或清理状态 |
