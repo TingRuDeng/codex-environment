@@ -2,7 +2,7 @@
 
 面向 macOS 的开源 Codex 环境契约与安全协调工具。它把公开工具、用户选择、本机状态和敏感信息分层管理，使环境可以先观察、再计划、经明确批准后只修改已认领的目标。
 
-当前版本为 v1.8.0 Shared Codex Skills：
+当前版本为 v1.8.1 Shared Debugging Skills：
 
 - `inventory`、`init`、`import`、`plan`、`update --check` 和 `migrate --check` 只读；
 - `apply` 只写 profile 显式选择的 `managed` 目标，或显式首次认领/已有 active
@@ -12,8 +12,8 @@
 - 未认领的 `merged`、marker 外用户内容、`imported`、`ignored`、凭据、运行态和
   机器专属配置不会被覆盖；
 - `default-agent` 可从固定 XDG 用户源逐字节物化，私人内容不进入公开仓库；
-- 首批可共享 Codex skills 以仓库源码分发，`manifests/skills.json` 绑定本地
-  source tree SHA-256，`skill-audit` 会拒绝摘要漂移；
+- 可共享 Codex skills 以仓库源码分发，`manifests/skills.json` 绑定本地
+  source tree SHA-256，`skill-audit` 会拒绝摘要漂移和旧 `superpowers:` 引用；
 - 外部顾问按精确项目 label 和固定顾问类型绑定，核心不依赖具体 provider；
 - 可选顾问运行时用哈希账本、single-flight 和 `UNKNOWN` 对账门禁阻止重复发送；
 - 可选资源准入命令只读评估子代理压力，第一阶段仅审计、不自动阻断；
@@ -285,7 +285,7 @@ xdg:codex-environment
 - `manifests/`：声明产品边界、ownership、兼容范围、Skill 来源、顾问和研究边界。
 - `profiles/`：提供 fail-closed 默认 profile；个人 profile 应留在私有位置。
 - `schemas/`：定义公共 JSON 契约。
-- `migrations/`：登记 state schema 迁移；v1.8.0 当前 schema 仍为 1，无需伪造迁移。
+- `migrations/`：登记 state schema 迁移；v1.8.1 当前 schema 仍为 1，无需伪造迁移。
 - `skills/`：保存可共享、脱敏后的 Codex skills 源码；manifest 记录 SHA-256
   和 provenance，安装态仍由目标机器显式采用。
 - `chezmoi/`：渲染被显式选择的 portable policy，不直接接管整个目录。

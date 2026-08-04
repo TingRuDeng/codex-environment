@@ -228,7 +228,7 @@ plan digest、备份 manifest 和未漂移目标全部有效。
 
 版本有三个独立轴：
 
-- tool/contract version：语义化版本，当前 `1.8.0`；
+- tool/contract version：语义化版本，当前 `1.8.1`；
 - JSON document `schema_version`：某一文档结构的版本；
 - local `state_schema_version`：本机状态布局，当前为 1。
 
@@ -280,6 +280,8 @@ GitHub workflow 使用固定 commit SHA 的官方 checkout action，并只在 ta
 - v1.8.0：把首批可共享 Codex skills 作为脱敏源码纳入公开 release input，并用
   `manifests/skills.json` 绑定本地 source tree SHA-256，`skill-audit` 与
   `update --check` 均拒绝摘要漂移。
+- v1.8.1：把系统化排障与完成前验证 skills 纳入共享清单，并拒绝共享 skill 中的
+  旧 `superpowers:` 命名空间引用。
 
 ## 项目级工具策略
 

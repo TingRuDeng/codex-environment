@@ -147,7 +147,14 @@ for required_payload in \
   skills/codex/chatgpt-pro-advisor-router/SKILL.md \
   skills/codex/codex-local-doctor/SKILL.md \
   skills/codex/codex-local-doctor/scripts/doctor.py \
-  skills/codex/seq-execute/SKILL.md; do
+  skills/codex/seq-execute/SKILL.md \
+  skills/codex/systematic-debugging/SKILL.md \
+  skills/codex/systematic-debugging/condition-based-waiting-example.ts \
+  skills/codex/systematic-debugging/condition-based-waiting.md \
+  skills/codex/systematic-debugging/defense-in-depth.md \
+  skills/codex/systematic-debugging/find-polluter.sh \
+  skills/codex/systematic-debugging/root-cause-tracing.md \
+  skills/codex/verification-before-completion/SKILL.md; do
   [ -f "$PACKAGE_ROOT/$required_payload" ] &&
     [ ! -L "$PACKAGE_ROOT/$required_payload" ] ||
     codex_env_die \

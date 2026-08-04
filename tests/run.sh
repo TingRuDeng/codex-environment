@@ -48,7 +48,7 @@ pass "doctor validates the pre-jq bootstrap path with plutil"
 
 jq -e '
   .schema_version == 1 and
-  .contract_version == "1.8.0" and
+  .contract_version == "1.8.1" and
   .role == "optional-local-subagent-resource-admission" and
   .command == "codex-environment resource-admission" and
   .mode == "audit-only" and
@@ -90,7 +90,7 @@ jq -e '
 
 jq -e '
   .schema_version == 1 and
-  .contract_version == "1.8.0" and
+  .contract_version == "1.8.1" and
   .role == "optional-local-root-mcp-admission" and
   .command == "codex-environment mcp-admission" and
   .mode == "enforcing-launch-wrapper" and
@@ -247,7 +247,7 @@ pass "resource admission states and audit-only Hook are deterministic"
 
 jq -e '
   .schema_version == 1 and
-  .contract_version == "1.8.0" and
+  .contract_version == "1.8.1" and
   .role == "optional-external-evidence" and
   .research_method.reference_implementation == "chatgpt-deep-research" and
   .runtime.core_required == false and
@@ -273,7 +273,7 @@ jq -e '
   fail "optional research contract widened the runtime or authority boundary"
 jq -e '
   .schema_version == 1 and
-  .contract_version == "1.8.0" and
+  .contract_version == "1.8.1" and
   .role == "optional-external-advisor" and
   .binding.project_label_source == "exact-local-project-label" and
   .binding.title_template == "<PROJECT_LABEL>-<ADVISOR_TYPE>" and
@@ -541,6 +541,12 @@ pass "inventory reports optional tools and workspace opt-ins without mutation"
 
 "$ROOT/scripts/skill-audit" >/dev/null
 pass "skill audit accepts audit-mode manifest"
+
+if find "$ROOT/skills/codex" -type f -exec grep -Hn 'superpowers:' {} + \
+  >/dev/null 2>&1; then
+  fail "shared skills contain legacy superpowers namespace references"
+fi
+pass "shared skills avoid legacy superpowers namespace references"
 
 "$ROOT/scripts/skill-audit" \
   --manifest "$ROOT/tests/fixtures/valid-skill-manifest.json" >/dev/null
@@ -1203,7 +1209,7 @@ jq -e '
 jq -e '
   .schema_version == 1 and
   .state_schema_version == 1 and
-  .created_by_version == "1.8.0"
+  .created_by_version == "1.8.1"
 ' "$SUCCESS_STATE/state-metadata.json" >/dev/null ||
   fail "successful apply did not record state compatibility metadata"
 jq -e '
@@ -2604,8 +2610,8 @@ V10_UPDATE=$(
 )
 printf '%s\n' "$V10_UPDATE" | jq -e '
   .mode == "read-only" and
-  .current.version == "1.8.0" and
-  .candidate.version == "1.8.0" and
+  .current.version == "1.8.1" and
+  .candidate.version == "1.8.1" and
   .condition == "Ready" and
   .action == "none" and
   .state.compatible == true and
@@ -2755,8 +2761,8 @@ if HOME="$V10_CASE/home" \
   fail "update accepted different release inputs under the current version"
 fi
 jq -e '
-  .current.version == "1.8.0" and
-  .candidate.version == "1.8.0" and
+  .current.version == "1.8.1" and
+  .candidate.version == "1.8.1" and
   .condition == "Blocked" and
   .action == "blocked" and
   .explanation.risk == "high"
@@ -2766,40 +2772,40 @@ cp "$ROOT/manifests/skills.json" \
   "$CANDIDATE/manifests/skills.json"
 pass "same-version release input drift fails closed"
 
-printf '1.8.1\n' >"$CANDIDATE/VERSION"
-jq '.contract_version = "1.8.1"' \
+printf '1.8.2\n' >"$CANDIDATE/VERSION"
+jq '.contract_version = "1.8.2"' \
   "$CANDIDATE/manifests/environment.json" \
   >"$CANDIDATE/manifests/environment.next.json"
 mv "$CANDIDATE/manifests/environment.next.json" \
   "$CANDIDATE/manifests/environment.json"
 jq '
-  .tool_version = "1.8.1" |
-  .contract_version = "1.8.1"
+  .tool_version = "1.8.2" |
+  .contract_version = "1.8.2"
 ' "$CANDIDATE/manifests/compatibility.json" \
   >"$CANDIDATE/manifests/compatibility.next.json"
 mv "$CANDIDATE/manifests/compatibility.next.json" \
   "$CANDIDATE/manifests/compatibility.json"
-jq '.contract_version = "1.8.1"' \
+jq '.contract_version = "1.8.2"' \
   "$CANDIDATE/manifests/research.json" \
   >"$CANDIDATE/manifests/research.next.json"
 mv "$CANDIDATE/manifests/research.next.json" \
   "$CANDIDATE/manifests/research.json"
-jq '.contract_version = "1.8.1"' \
+jq '.contract_version = "1.8.2"' \
   "$CANDIDATE/manifests/advisor.json" \
   >"$CANDIDATE/manifests/advisor.next.json"
 mv "$CANDIDATE/manifests/advisor.next.json" \
   "$CANDIDATE/manifests/advisor.json"
-jq '.contract_version = "1.8.1"' \
+jq '.contract_version = "1.8.2"' \
   "$CANDIDATE/manifests/advisor-runtime.json" \
   >"$CANDIDATE/manifests/advisor-runtime.next.json"
 mv "$CANDIDATE/manifests/advisor-runtime.next.json" \
   "$CANDIDATE/manifests/advisor-runtime.json"
-jq '.contract_version = "1.8.1"' \
+jq '.contract_version = "1.8.2"' \
   "$CANDIDATE/manifests/resource-admission.json" \
   >"$CANDIDATE/manifests/resource-admission.next.json"
 mv "$CANDIDATE/manifests/resource-admission.next.json" \
   "$CANDIDATE/manifests/resource-admission.json"
-jq '.contract_version = "1.8.1"' \
+jq '.contract_version = "1.8.2"' \
   "$CANDIDATE/manifests/mcp-admission.json" \
   >"$CANDIDATE/manifests/mcp-admission.next.json"
 mv "$CANDIDATE/manifests/mcp-admission.next.json" \
@@ -2813,8 +2819,8 @@ CANDIDATE_UPDATE=$(
     "$ROOT/scripts/update" --check --candidate "$CANDIDATE" --json
 )
 printf '%s\n' "$CANDIDATE_UPDATE" | jq -e '
-  .current.version == "1.8.0" and
-  .candidate.version == "1.8.1" and
+  .current.version == "1.8.1" and
+  .candidate.version == "1.8.2" and
   .condition == "Ready" and
   .action == "upgrade" and
   .state.compatible == true
@@ -3267,7 +3273,14 @@ for release_smoke_source in \
   skills/codex/review-gate/SKILL.md \
   skills/codex/seq-deep-interview/SKILL.md \
   skills/codex/seq-execute/SKILL.md \
-  skills/codex/seq-ralplan/SKILL.md; do
+  skills/codex/seq-ralplan/SKILL.md \
+  skills/codex/systematic-debugging/SKILL.md \
+  skills/codex/systematic-debugging/condition-based-waiting-example.ts \
+  skills/codex/systematic-debugging/condition-based-waiting.md \
+  skills/codex/systematic-debugging/defense-in-depth.md \
+  skills/codex/systematic-debugging/find-polluter.sh \
+  skills/codex/systematic-debugging/root-cause-tracing.md \
+  skills/codex/verification-before-completion/SKILL.md; do
   if ! git -C "$ROOT" ls-files --error-unmatch \
     "$release_smoke_source" >/dev/null 2>&1; then
     printf '%s\0' "$release_smoke_source" >>"$RELEASE_SMOKE_FILES"

@@ -1,7 +1,7 @@
 {
   "$schema": "../schemas/resource-admission-contract.schema.json",
   "schema_version": 1,
-  "contract_version": "1.8.0",
+  "contract_version": "1.8.1",
   "role": "optional-local-subagent-resource-admission",
   "command": "codex-environment resource-admission",
   "mode": "audit-only",

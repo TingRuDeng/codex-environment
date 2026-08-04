@@ -1,7 +1,7 @@
 {
   "$schema": "../schemas/environment-contract.schema.json",
   "schema_version": 1,
-  "contract_version": "1.8.0",
+  "contract_version": "1.8.1",
   "platform": {
     "os": "darwin",
     "architectures": [
@@ -76,7 +76,7 @@
         "management_strategy": "merge-required",
         "merge": {
           "driver": "managed-section-v1",
-      "mode": "proof-gated-write",
+          "mode": "proof-gated-write",
           "marker_id": "codex-environment:global-agents",
           "ownership_scope": "marker-bounded-region",
           "proof_reference": "xdg:codex-environment/ownership/global-agents.json",

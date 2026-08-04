@@ -117,7 +117,14 @@ for required_file in \
   skills/codex/review-gate/SKILL.md \
   skills/codex/seq-deep-interview/SKILL.md \
   skills/codex/seq-execute/SKILL.md \
-  skills/codex/seq-ralplan/SKILL.md; do
+  skills/codex/seq-ralplan/SKILL.md \
+  skills/codex/systematic-debugging/SKILL.md \
+  skills/codex/systematic-debugging/condition-based-waiting-example.ts \
+  skills/codex/systematic-debugging/condition-based-waiting.md \
+  skills/codex/systematic-debugging/defense-in-depth.md \
+  skills/codex/systematic-debugging/find-polluter.sh \
+  skills/codex/systematic-debugging/root-cause-tracing.md \
+  skills/codex/verification-before-completion/SKILL.md; do
   if [ -f "$ROOT/$required_file" ]; then
     pass "required file: $required_file"
   else
